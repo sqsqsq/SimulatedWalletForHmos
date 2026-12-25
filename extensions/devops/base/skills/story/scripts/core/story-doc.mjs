@@ -1,10 +1,5 @@
-import { canonicalJson, isSystemRequirement, sha256Hex } from '../../../../hooks/shared/paths.mjs';
 import { maskNonVisibleLines } from '../../../../hooks/shared/markdown-links.mjs';
 import * as fs from 'node:fs';
-export function norm(s) {
-  return String(s ?? '').replace(/[\s，。、；：!?！？（）()「」【】]/g, '');
-}
-
 const CLOSING = /^[ \t]*(?:`{3,}|~{3,})[ \t\r]*$/;
 const CHAPTER_TAG = /^<!-- story-build:chapter ([0-9A-Za-z][\w-]*) -->\s*$/;
 const NUMBER_PREFIX = /^(?:\d+(?:\.\d+)+|\d+\.)\s*/;
@@ -117,20 +112,6 @@ export function markPairs(lines, mark, noun) {
   return { spans, problems };
 }
 
-export function parseChapter(text) {
-  const doc = parseDocument(text), h3s = doc.headings.filter(h => h.level === 3);
-  const sections = h3s.map((h, k) => {
-    const to = h3s[k + 1]?.at ?? doc.lines.length;
-    return {
-      raw: h.raw, name: h.name, from: h.at, to,
-      body: doc.lines.slice(h.at + 1, to).filter((_, j) => !doc.fenced.has(h.at + 1 + j)),
-      subs: doc.headings.filter(x => x.level === 4 && x.at > h.at && x.at < to).map(x => ({ raw: x.raw, name: x.name, at: x.at })),
-    };
-  });
-  const tables = doc.tables.map(t => ({ header: t.header.map(c => norm(c.replace(/[`*]/g, ''))), rows: t.rows, line: t.line }));
-  return { text: doc.text, lines: doc.lines, fenced: doc.fenced, fences: doc.fences, sections, tables };
-}
-
 function normalizeHeading(title) {
   return String(title ?? '').trim().replace(NUMBER_PREFIX, '').trim();
 }
@@ -182,131 +163,6 @@ export function placeholderProblems(text, where = '', at = null) {
   return out;
 }
 
-/** 用实际字节与有序依据标识同一版。嵌入图已经包含在正文中。 */
-export function describeEdition({storyBytes, figureAssets, basisIdentity}) {
-  if (!storyBytes?.length || !Array.isArray(figureAssets) || !basisIdentity || !Object.keys(basisIdentity).length)
-    throw new Error('缺正文、实图列表或有效依据身份，不能认定版次');
-  const digest = value => sha256Hex(canonicalJson(value));
-  const figures = figureAssets.map(({id, path, bytes, sha256, view_sha256}) => {
-    const hash = bytes?.length ? sha256Hex(bytes) : sha256;
-    if (!id || !path || !/^[a-f0-9]{64}$/.test(hash)) throw new Error('图源缺件或摘要无效 ' + path);
-    return {id, path, sha256:hash, ...(view_sha256 ? {view_sha256} : {})};
-  }).sort((a,b) => a.path.localeCompare(b.path) || a.id.localeCompare(b.id));
-  const edition = {story_sha256:sha256Hex(storyBytes), figures_digest:digest(figures), basis_digest:digest(basisIdentity)};
-  return {...edition, figures, edition_id:digest(edition)};
-}
-
-function loadPublicationPolicy(contractUrl = new URL('../../contracts/story-chapters.json', import.meta.url)) {
-  const raw = JSON.parse(fs.readFileSync(contractUrl, 'utf-8').replace(/^\uFEFF/, ''));
-  const pub = raw?.publication;
-  if (!pub || typeof pub !== 'object' || !Array.isArray(pub.required_prefixes)
-    || !Array.isArray(pub.required_scales) || !Array.isArray(pub.exempt_scales)
-    || !Array.isArray(pub.rule_refs) || !pub.rule_refs.length) {
-    throw new Error('章节合同缺少合法的 publication 规则段');
-  }
-  return pub;
-}
-
-function matchesRequiredPrefix(id, prefixes) {
-  if (typeof id !== 'string' || !id) return false;
-  return prefixes.some(prefix => (prefix === 'AR'
-    ? isSystemRequirement(id)
-    : id.startsWith(prefix) && /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(id)));
-}
-
-function restoreCasingFromMessages(subjectId, userMessages) {
-  if (!subjectId || !Array.isArray(userMessages) || !userMessages.length) return subjectId;
-  const escaped = subjectId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const exactTokenRe = new RegExp(`(?<![A-Za-z0-9._-])${escaped}(?![A-Za-z0-9._-])`, 'ig');
-  const found = new Set();
-  for (const msg of userMessages) {
-    const text = typeof msg === 'string' ? msg : (typeof msg?.text === 'string' ? msg.text : '');
-    if (!text) continue;
-    for (const m of text.matchAll(exactTokenRe)) found.add(m[0]);
-  }
-  return found.size === 1 ? [...found][0] : subjectId;
-}
-
-export function willPublishStory(required, intent = 'unspecified') {
-  const mode = typeof intent === 'string' && intent.trim() ? intent.trim() : 'unspecified';
-  return Boolean(required) || mode === 'local' || mode === 'archive';
-}
-
-/**
- * 纯只读成文规则判断：判据统一来自 story-chapters.json#publication。
- * 接受对象参数 `{ originalId, scale, intent, source, subject_id, user_messages, fixed_scale, contractUrl }`
- * 或三参形式 `(originalId, scale, intent)`。
- */
-export function decideStory(inputOrId, scaleArg, intentArg) {
-  const opts = inputOrId && typeof inputOrId === 'object'
-    ? inputOrId
-    : { originalId: inputOrId, scale: scaleArg, intent: intentArg };
-  let policy;
-  try {
-    policy = loadPublicationPolicy(opts.contractUrl);
-  } catch (err) {
-    return {
-      status: 'waiting',
-      reason: 'policy_contract_unreadable',
-      unlock_condition: `恢复本包 story-chapters.json#publication 规则段可读性后重判（${err.message}）。`,
-    };
-  }
-
-  const rawLocator = typeof opts.source?.locator === 'string' && opts.source.locator.trim() ? opts.source.locator.trim() : null;
-  const rawSubject = typeof opts.originalId === 'string' && opts.originalId.trim()
-    ? opts.originalId.trim()
-    : (typeof opts.subject_id === 'string' && opts.subject_id.trim() ? opts.subject_id.trim() : null);
-  const resolvedSubject = rawSubject ? restoreCasingFromMessages(rawSubject, opts.user_messages) : null;
-  const originalId = rawLocator ?? resolvedSubject;
-  const scale = typeof opts.fixed_scale === 'string' && opts.fixed_scale.trim()
-    ? opts.fixed_scale.trim()
-    : (typeof opts.scale === 'string' && opts.scale.trim() ? opts.scale.trim() : 'unknown');
-  const intent = typeof opts.intent === 'string' && opts.intent.trim() ? opts.intent.trim() : 'unspecified';
-
-  const validIntents = new Set(['unspecified', 'none', 'local', 'archive']);
-  if (!validIntents.has(intent)) {
-    return {
-      status: 'waiting',
-      reason: 'invalid_publication_intent',
-      unlock_condition: `成文意图 ${JSON.stringify(intent)} 不在允许集合（unspecified / none / local / archive）内，请沿原请求核实。`,
-    };
-  }
-  if (rawLocator && !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(rawLocator)) {
-    return {
-      status: 'waiting',
-      reason: 'invalid_source_locator',
-      unlock_condition: `外部来源单号 ${JSON.stringify(rawLocator)} 格式不可识别，请沿原请求核实真实单号。`,
-    };
-  }
-
-  const ruleRefs = [...policy.rule_refs];
-  const reviewWhenPublished = policy.review_required_when_published !== false;
-  const isRequiredId = originalId ? matchesRequiredPrefix(originalId, policy.required_prefixes) : false;
-
-  let required;
-  let reason;
-  if (isRequiredId) {
-    required = true;
-    reason = `原单 ${originalId} 命中必交前缀，${scale === 'trivial' ? '微型也须交稿' : `按企业规则（规模 ${scale}）须交 Story`}`;
-  } else if (policy.required_scales.includes(scale)) {
-    required = true;
-    reason = `本单${originalId ? `（${originalId}）` : ''}规模为 ${scale}，按企业规则须交 Story`;
-  } else if (policy.exempt_scales.includes(scale)) {
-    required = false;
-    reason = `非必交前缀${originalId ? `（${originalId}）` : ''}且规模为 ${scale}，按企业规则可免交 Story`;
-  } else {
-    return {
-      status: 'waiting',
-      reason: 'scale_unknown',
-      unlock_condition: '本单非必交前缀且实际规模尚未核定，请核定规模（trivial / small / medium / complex）后重判。',
-    };
-  }
-
-  const willPublish = willPublishStory(required, intent);
-  const review_required = Boolean(reviewWhenPublished && willPublish);
-  return { status: 'success', required, review_required, reason, rule_refs: ruleRefs };
-}
-
 let _headingCounters = null;
 function loadHeadingCounters(explicit = null) {
   if (Array.isArray(explicit)) return explicit;
@@ -320,7 +176,7 @@ function loadHeadingCounters(explicit = null) {
   return _headingCounters;
 }
 
-function slugifyHeading(text) {
+export function slugifyHeading(text) {
   return String(text ?? '')
     .trim()
     .toLowerCase()
@@ -360,7 +216,8 @@ function classifyStoryImageTarget(rawTarget) {
 
 /**
  * 确定性正文与业务图题编号（纯内存，零写盘，供临时预览、校验与受权更新事务复用）。
- * - 在同一 H2 章内顺序重排 H3–H6 编号；混用按同一父节下的同级兄弟判定（上级有号、下级整体无号不误报同级错误）；跳级仅报 gaps，绝不虚构空父节；
+ * - 在同一 H2 章内顺序重排 H3–H6 编号；混用按同一父节下的同级兄弟判定；跳级仅报 gaps，绝不虚构空父节；
+ * - 整组都没有号：三级是漏号，四到六级下面还有标题或被文内链接指到也是漏号，记 `missing_groups`；其余可能只是段内小标题，不改写，列进 `confirm` 请作者定，`changes` 里 `error` 为假的行是建议写法；
  * - 跳过所有围栏块（含 ASCII text 围栏），保护自然业务数字开头标题；
  * - 按唯一可辨旧锚点映射同步文内 `#anchor` 链接，歧义旧锚点保留不动并记入 ambiguous_links；
  * - 区分自制业务图（Mermaid 与 figures/publish、figures/local 等）与外部/来源原型图（attachments、figures/original、assets、../）；原型图保留原题注、原号与链接，不占业务图序号。
@@ -446,8 +303,12 @@ export function renumberStory(storyText, options = {}) {
           const prefix = [chapterNum, ...subCounters.slice(0, depth)].join('.');
           const nextRaw = `${prefix} ${cleanTitle}`;
           const nextLine = `${'#'.repeat(h.level)} ${nextRaw}`;
+          // 刚登记的上一级下面有了更深的标题
+          const parent = headingOps.findLast(op => op.depth < depth);
+          if (parent && parent.depth === depth - 1) parent.hasChild = true;
           headingOps.push({
             line: i,
+            depth,
             oldRaw: h.raw,
             newRaw: nextRaw,
             oldLine: outLines[i],
@@ -462,21 +323,36 @@ export function renumberStory(storyText, options = {}) {
     chapterByLine[i] = chapterNum;
   }
 
+  const linked = new Set();
+  for (const text of maskNonVisibleLines(doc.lines, doc.fenced, { maskInlineCode: true })) {
+    for (const m of text.matchAll(/\]\(#([^)\s]+)\)/g)) {
+      try { linked.add(decodeURIComponent(m[1]).toLowerCase()); } catch { linked.add(m[1].toLowerCase()); }
+    }
+  }
+  const missing_groups = [], confirm = [], leftAlone = new Set();
+  for (const [key, stat] of siblingStats) {
+    if (stat.hasNumbered) continue;
+    const group = headingOps.filter(op => op.parentKey === key), lines = group.map(op => op.line + 1);
+    if (group[0].depth === 1 || group.some(op => op.hasChild || linked.has(slugifyHeading(op.oldRaw)))) missing_groups.push({ lines, first: group[0].newRaw, headings: group.map(op => op.oldRaw) });
+    else { leftAlone.add(key); confirm.push({ lines, headings: group.map(op => op.oldRaw), reason: '这组小标题没有编号，请确认是否为独立小节；是就给第一个写上编号再整理一次' }); }
+  }
+
   const anchorMap = new Map();
   const ambiguousAnchors = new Set();
   for (const op of headingOps) {
-    const stat = siblingStats.get(op.parentKey);
-    const mixedSiblings = Boolean(stat?.hasNumbered && stat?.hasUnnumbered);
+    if (leftAlone.has(op.parentKey)) {
+      changes.push({ line: op.line + 1, kind: 'heading', error: false, error_kind: 'unnumbered_style', before: op.oldLine, after: op.newLine });
+      continue;
+    }
     const errorKind = op.isDuplicate
       ? 'duplicate_number'
-      : (op.hadExplicit ? 'sequence_mismatch' : (mixedSiblings ? 'mixed_numbering' : 'unnumbered_style'));
-    const isError = op.isDuplicate || op.hadExplicit || mixedSiblings;
+      : (op.hadExplicit ? 'sequence_mismatch' : (siblingStats.get(op.parentKey).hasNumbered ? 'mixed_numbering' : 'missing_group'));
     if (op.newLine !== op.oldLine) {
       outLines[op.line] = op.newLine;
       changes.push({
         line: op.line + 1,
         kind: 'heading',
-        error: isError,
+        error: true,
         error_kind: errorKind,
         before: op.oldLine,
         after: op.newLine,
@@ -651,5 +527,7 @@ export function renumberStory(storyText, options = {}) {
     updated_links,
     ambiguous_links,
     gaps,
+    missing_groups,
+    confirm,
   };
 }

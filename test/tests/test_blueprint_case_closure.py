@@ -13,7 +13,7 @@ class BlueprintClosure(unittest.TestCase):
             root = Path(temp)
             consumer(root)
             def current():
-                return observe_native(root, BLUEPRINT, [], settle=False, feature=BLUEPRINT)["blueprint"]
+                return observe_native(root, BLUEPRINT, [], feature=BLUEPRINT)["blueprint"]
             draft = current()
             self.assertEqual("ok", draft["status"])
             self.assertFalse(draft["admitted"])

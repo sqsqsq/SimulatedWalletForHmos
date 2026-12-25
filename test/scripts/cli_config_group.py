@@ -53,7 +53,7 @@ def load_cli_group(config: dict[str, Any]) -> tuple[list[dict[str, str]], dict[s
         configurations.append(value)
 
     policy = cli.get("retry_policy") or {}
-    retries = int(policy.get("content_rejection_retries_per_config", 1))
+    retries = int(policy.get("content_rejection_retries_per_config", 0))
     if retries < 0:
         raise SystemExit("[runner] content_rejection_retries_per_config 不能为负")
     scope = str(policy.get("auth_failure_scope") or "suite")

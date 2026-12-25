@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// story.local_tool@1 — 获准写域内的本地图形校验、PNG 离线渲染（通过目标工程或 harness 本地 sharp）与授权原件同字节复制。
+// 获准写域内的写前视图、交前自查、就地编号、图形安检与 PNG 离线渲染、授权原件同字节复制。
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -7,10 +7,11 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { resolveAuthorizedPath, sha256Hex } from '../shared/paths.mjs';
 import { parseYaml } from '../shared/yaml.mjs';
-import { checkStoryInMemory } from '../../skills/story/scripts/core/story-check.mjs';
+import { checkStoryInMemory, loadChapterContract } from '../../skills/story/scripts/core/story-check.mjs';
+import { checkSvgText, svgBinding } from '../../skills/story/scripts/core/figures.mjs';
 import { markdownTarget } from '../shared/markdown-links.mjs';
 import { renumberStory } from '../../skills/story/scripts/core/story-doc.mjs';
-import { extractAcceptanceFromBlueprint, resolveApplicableAcceptance } from '../../skills/story/scripts/core/story-acceptance.mjs';
+import { classifyBlueprintSource, extractAcceptanceFromBlueprint, resolveApplicableAcceptance } from '../../skills/story/scripts/core/story-acceptance.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const DOCX_SVG = path.resolve(HERE, '..', '..', 'skills', 'story', 'scripts', 'core', 'docx-svg.py');
@@ -112,28 +113,23 @@ function stampSourceBinding(svgBuf, mmdSha) {
   return Buffer.from(stamped, 'utf8');
 }
 
-function classifyScratchInputs(inputs, { projectRoot, docRel, reqRel }) {
+function classifyScratchInputs(inputs, { projectRoot, docRel, reqRel, subjectId }) {
+  const isDesign = (rel, sha256, doc) => classifyBlueprintSource({ rel, sha256, doc }, { subjectId }).kind === 'blueprint';
   const out = [];
   for (const inp of inputs) {
     const bytes = fs.readFileSync(inp.abs);
     const sha = sha256Hex(bytes);
     const ext = path.extname(inp.rel).toLowerCase();
     const base = { rel: inp.rel, abs: inp.abs, bytes, sha256: sha, ext, role: 'material', parsed: null, parseError: null };
-    if (docRel && comparable(inp.rel) === comparable(docRel)) {
-      base.role = 'story_document';
-      out.push(base);
-      continue;
-    }
+    const known = docRel && comparable(inp.rel) === comparable(docRel) ? 'story_document' : reqRel && comparable(inp.rel) === comparable(reqRel) ? 'request' : null;
+    if (known) { out.push({ ...base, role: known }); continue; }
     if (ext === '.json') {
       try {
         const obj = JSON.parse(bytes.toString('utf8').replace(/^\uFEFF/, ''));
         base.parsed = obj;
         if (obj?.artifact === 'requirement-source-materialization@1' && Array.isArray(obj.items)) {
           base.role = 'materialization';
-        } else if ((reqRel && comparable(inp.rel) === comparable(reqRel))
-          || (obj && typeof obj === 'object' && !Array.isArray(obj) && ('intake' in obj || 'external_source' in obj || 'blueprint_binding' in obj))) {
-          base.role = 'request';
-        } else if (obj && typeof obj === 'object' && !Array.isArray(obj) && ('design_views' in obj || 'discovery' in obj)) {
+        } else if (isDesign(inp.rel, sha, obj)) {
           base.role = 'blueprint';
         } else {
           base.role = 'json_input';
@@ -151,7 +147,7 @@ function classifyScratchInputs(inputs, { projectRoot, docRel, reqRel }) {
         base.parsed = obj;
         if (obj && typeof obj === 'object' && !Array.isArray(obj) && Array.isArray(obj.entries)) {
           base.role = 'knowledge_manifest';
-        } else if (obj && typeof obj === 'object' && !Array.isArray(obj) && ('design_views' in obj || 'discovery' in obj)) {
+        } else if (isDesign(inp.rel, sha, obj)) {
           base.role = 'blueprint';
         } else {
           base.role = 'yaml_input';
@@ -171,26 +167,12 @@ function classifyScratchInputs(inputs, { projectRoot, docRel, reqRel }) {
   return out;
 }
 
-function resolveScratchAcceptance(classified) {
-  const reqEntry = classified.find(c => c.role === 'request' && c.parsed) ?? null;
-  const boundIds = Array.isArray(reqEntry?.parsed?.blueprint_binding?.acceptance_ids)
-    ? reqEntry.parsed.blueprint_binding.acceptance_ids : [];
-  if (boundIds.length) {
-    return resolveApplicableAcceptance({ mode: 'bound', boundIds, partialInput: true });
-  }
-  const subjectId = reqEntry?.parsed?.blueprint?.blueprint_id
-    ?? reqEntry?.parsed?.blueprint_id
-    ?? reqEntry?.parsed?.external_source?.locator
-    ?? null;
-  const sourceDescriptors = classified
-    .filter(c => c.ext === '.yaml' || c.ext === '.yml' || c.ext === '.json')
-    .map(c => ({ rel: c.rel, sha256: c.sha256, doc: c.parsed, parseError: c.parseError }));
-  return resolveApplicableAcceptance({
-    mode: 'from_sources',
-    subjectId,
-    sources: sourceDescriptors,
-    partialInput: true,
-  });
+/** 本次适用的验收编号。命令行直用时没有 `acceptance`，按传入的设计提取。 */
+function resolveScratchAcceptance(classified, { acceptance, subjectId }) {
+  if (acceptance.kind === 'none') return resolveApplicableAcceptance({ mode: 'none' });
+  if (acceptance.kind === 'bound') return resolveApplicableAcceptance({ mode: 'bound', boundIds: acceptance.ids ?? [], partialInput: true });
+  const sources = classified.filter(c => ['.yaml', '.yml', '.json'].includes(c.ext)).map(c => ({ rel: c.rel, sha256: c.sha256, doc: c.parsed, parseError: c.parseError }));
+  return resolveApplicableAcceptance({ mode: 'from_sources', subjectId, sources, partialInput: true });
 }
 
 function relLinkFrom(storyDir, targetRel) {
@@ -200,7 +182,7 @@ function relLinkFrom(storyDir, targetRel) {
   return markdownTarget(rel || path.posix.basename(clean));
 }
 
-function buildPrewriteScratchMarkdown(classified, { docRel, outputRoot }) {
+function buildPrewriteScratchMarkdown(classified, { docRel, outputRoot, external, boundIds }) {
   const storyPath = docRel || (outputRoot ? normPosix(`${outputRoot}/AR/story.md`) : 'AR/story.md');
   const storyDir = path.posix.dirname(storyPath);
   const inputMap = new Map(classified.map(c => [comparable(c.rel), c]));
@@ -216,6 +198,7 @@ function buildPrewriteScratchMarkdown(classified, { docRel, outputRoot }) {
     '',
     `- 基准正文路径：\`${storyPath}\`（相对链接起点：\`${storyDir}\`）`,
     '- 边界说明：本视图仅解析本次显式传入的输入，未传入的文件统一标记为 `unverified_not_in_input`（不递归读盘，不代表材料范围已全，不进入交付清单）。',
+    ...(boundIds?.length ? [`- 本次绑定的验收编号：${boundIds.map(id => `\`${id}\``).join('、')}`] : []),
     '',
     '## 已传入输入',
     '',
@@ -223,6 +206,17 @@ function buildPrewriteScratchMarkdown(classified, { docRel, outputRoot }) {
     '|---|---|---|',
     ...classified.map(c => `| ${c.role} | \`${c.rel}\` | \`${c.sha256.slice(0, 12)}\` |`),
   ];
+
+  lines.push('', '## 本单外部来源', '');
+  if (!external) lines.push('- 本次输入未提供，不回头解析原请求');
+  else {
+    const row = (label, ref) => { const st = statusOf(ref); return `- ${label}：${st.verified ? `[${ref}](${st.link})` : `\`${ref}\``}（\`${st.label}\`）`; };
+    if (external.locator) lines.push(`- 外部单号：\`${external.locator}\``);
+    if (external.materialization) lines.push(row('物化清单', external.materialization));
+    for (const ms of external.material_sources ?? []) lines.push(row('辅助材料', ms));
+    for (const ps of external.publication_sources ?? []) lines.push(row('只供写稿', ps.path ?? ps));
+    for (const gap of external.missing_materials ?? []) lines.push(`- 缺件记录：${gap.kind ?? 'unknown'} — ${gap.reason ?? ''}`);
+  }
 
   for (const entry of classified) {
     if (entry.role === 'materialization' && entry.parsed) {
@@ -275,25 +269,6 @@ function buildPrewriteScratchMarkdown(classified, { docRel, outputRoot }) {
           lines.push(`| ${img.source || ''} | ${ilink} | \`${String(img.sha256 ?? '').slice(0, 19)}\` | \`${ist.label}\` |`);
         }
       }
-    } else if (entry.role === 'request' && entry.parsed) {
-      const req = entry.parsed;
-      lines.push('', `## 原请求（\`${entry.rel}\`）`, '');
-      if (req.blueprint_id) lines.push(`- blueprint_id: \`${req.blueprint_id}\``);
-      if (req.external_source?.locator) lines.push(`- external_source.locator: \`${req.external_source.locator}\``);
-      const accIds = req.blueprint_binding?.acceptance_ids ?? [];
-      if (accIds.length) lines.push(`- 绑定验收编号：${accIds.map(id => `\`${id}\``).join('、')}`);
-      const matRef = req.external_source?.materialization;
-      if (matRef) {
-        const st = statusOf(matRef);
-        lines.push(`- 物化清单引用：\`${matRef}\`（\`${st.label}\`）`);
-      }
-      for (const ms of req.external_source?.material_sources ?? []) {
-        const st = statusOf(ms);
-        lines.push(`- 辅助材料：${st.verified ? `[${ms}](${st.link})` : `\`${ms}\``}（\`${st.label}\`）`);
-      }
-      for (const gap of req.external_source?.missing_materials ?? []) {
-        lines.push(`- 缺件记录：${gap.kind ?? 'unknown'} — ${gap.reason ?? ''}`);
-      }
     } else if (entry.role === 'blueprint' && entry.parsed) {
       const bp = entry.parsed;
       const accIds = extractAcceptanceFromBlueprint(bp).ids;
@@ -320,18 +295,18 @@ function buildPrewriteScratchMarkdown(classified, { docRel, outputRoot }) {
   return `${lines.join('\n')}\n`;
 }
 
-function buildPrecheckScratchJson(classified, docEntry) {
-  const providedFiles = new Map(classified.map(c => [c.rel, c.bytes]));
-  const accRes = resolveScratchAcceptance(classified);
-  const applicableIds = accRes.ids;
-  const storyText = docEntry.bytes.toString('utf8');
+function buildPrecheckScratchJson(classified, docEntry, scope) {
+  const files = new Map(classified.map(c => [c.rel, c.bytes])), storyDir = path.posix.dirname(docEntry.rel);
+  const accRes = resolveScratchAcceptance(classified, scope), applicableIds = accRes.ids, contract = loadChapterContract();
+  // 稿件目录里交来的图和附件就是这次要交付的成果，其余是材料与依据
+  const inDelivery = c => within(c.rel, storyDir) && !within(c.rel, `${storyDir}/story-src`) && c !== docEntry;
   const check = checkStoryInMemory({
-    storyText,
-    storyPath: docEntry.rel,
-    providedFiles,
-    applicableIds,
+    storyText: docEntry.bytes.toString('utf8'), storyPath: docEntry.rel, files,
+    chapters: contract.chapters, headingCounters: contract.heading_counters, applicableIds,
+    resources: classified.filter(inDelivery).map(c => c.rel),
+    sources: classified.filter(c => !within(c.rel, storyDir) && ['material', 'image'].includes(c.role)).map(c => c.rel),
   });
-  const numbering = renumberStory(storyText);
+  const { numbering } = check;
   const unverifiedScope = [
     '临时自查不进入正式交付清单，也不替代宿主收件与独立审读',
     '自查后若修改正文、图或依据，旧 checked_document_sha256 即失效，须重新核对',
@@ -363,7 +338,10 @@ function buildPrecheckScratchJson(classified, docEntry) {
       updated_links: numbering.updated_links,
       ambiguous_links: numbering.ambiguous_links,
       gaps: numbering.gaps,
+      missing_groups: numbering.missing_groups,
     },
+    confirm_headings: check.confirm_headings,
+    unreferenced_sources: check.described.unreferenced_sources,
     unverified_not_in_input: check.unverified_not_in_input,
     unverified_scope: unverifiedScope,
   };
@@ -418,7 +396,7 @@ export default async function runStoryLocalTool(payload = {}) {
     const reqRel = typeof payload?.request_file === 'string' && payload.request_file.trim()
       ? normPosix(payload.request_file)
       : null;
-    const classified = classifyScratchInputs(inputs, { projectRoot, docRel, reqRel });
+    const subjectId = payload?.subject_id ?? null, classified = classifyScratchInputs(inputs, { projectRoot, docRel, reqRel, subjectId });
     const docEntry = classified.find(c => c.role === 'story_document') ?? null;
 
     if (singleOutExt === '.json') {
@@ -428,7 +406,7 @@ export default async function runStoryLocalTool(payload = {}) {
           '交前结构自查必须显式传入本次签发正文路径（与签发 document 一致），不按普通文件名猜测正文身份。',
         );
       }
-      const report = buildPrecheckScratchJson(classified, docEntry);
+      const report = buildPrecheckScratchJson(classified, docEntry, { acceptance: payload.acceptance ?? { kind: 'from_sources' }, subjectId });
       const reportBuf = Buffer.from(`${JSON.stringify(report, null, 2)}\n`, 'utf8');
       const sha = writeVerifiedBytes(outputs[0].abs, reportBuf);
       observations.push(
@@ -445,13 +423,34 @@ export default async function runStoryLocalTool(payload = {}) {
         '写前定位视图需要至少传入一份已识别的物化清单、原请求、正式设计或知识清单（禁止按文件名猜身份）。',
       );
     }
-    const mdText = buildPrewriteScratchMarkdown(classified, { docRel, outputRoot });
+    const mdText = buildPrewriteScratchMarkdown(classified, { docRel, outputRoot, external: payload.external_source ?? null, boundIds: payload.acceptance?.kind === 'bound' ? payload.acceptance.ids : [] });
     const mdBuf = Buffer.from(mdText, 'utf8');
     const sha = writeVerifiedBytes(outputs[0].abs, mdBuf);
     observations.push(
       `${outputs[0].rel}：已生成写前相对链接与定位视图（sha256:${sha.slice(0, 16)}，输入 ${classified.length} 份，未传入文件均标 unverified_not_in_input）`,
     );
     return { status: 'success', outputs: [outputs[0].rel], observations };
+  }
+
+  // 正文 → 同一正文：一次写入全部确定的节号、图序、图题和文内链接；有定不下来的就一处也不写
+  if (inputs.length === 1 && outputs.length === 1 && inputs[0].rel === outputs[0].rel && exts[0] === '.md') {
+    const contract = loadChapterContract();
+    const done = renumberStory(fs.readFileSync(inputs[0].abs, 'utf8'), { chapters: contract.chapters, headingCounters: contract.heading_counters });
+    const open = [...done.gaps.map(g => g.reason), ...done.ambiguous_links.map(l => `第 ${l.line} 行的 #${l.anchor} 对得上多节：${l.candidates.map(c => `第 ${c.line} 行「${c.heading}」`).join('、')}`)];
+    if (open.length) return waiting('numbering_undecided', `先改标题或指明目标再整理，正文没有改动：${open.join('；')}`);
+    if (done.changed) writeVerifiedBytes(outputs[0].abs, Buffer.from(done.text, 'utf8'));
+    return {
+      status: 'success', outputs: [outputs[0].rel],
+      observations: [done.changed ? `${outputs[0].rel}：已整理 ${done.changes.filter(c => c.error).length} 处编号、图题与文内链接，请再看一遍受影响的段落` : `${outputs[0].rel}：编号已经一致，没有改动`,
+        ...done.confirm.map(c => `第 ${c.lines.join('、')} 行${c.reason}`)],
+    };
+  }
+
+  // 凡输入里有 SVG，先过与收件相同的文本规则，再核 XML 与依赖。任何一件不合格，整次不写
+  for (const [i, inp] of inputs.entries()) {
+    if (exts[i] !== '.svg') continue;
+    const text = checkSvgText(inp.rel, fs.readFileSync(inp.abs, 'utf8'), outputRoot), check = text.problems.length ? text : checkSvgFile(inp.abs);
+    if (check.problems?.length || check.ok === false) return waiting('invalid_svg_source', `SVG 安检未通过（${inp.rel}）：${(check.problems ?? ['结构无效']).join('；')}`);
   }
 
   const svgInputs = inputs.filter((_, i) => exts[i] === '.svg');
@@ -482,10 +481,6 @@ export default async function runStoryLocalTool(payload = {}) {
 
     const verifiedSvgs = new Map();
     for (const inp of svgInputs) {
-      const check = checkSvgFile(inp.abs);
-      if (!check.ok || check.problems?.length) {
-        return waiting('invalid_svg_source', `SVG 安检未通过（${inp.rel}）：${(check.problems ?? ['结构无效']).join('；')}`);
-      }
       const rawBytes = fs.readFileSync(inp.abs);
       verifiedSvgs.set(inp.rel, boundMmdSha ? stampSourceBinding(rawBytes, boundMmdSha) : rawBytes);
     }
@@ -560,14 +555,19 @@ export default async function runStoryLocalTool(payload = {}) {
   if (inputs.length !== outputs.length) {
     return waiting('io_count_mismatch', `非 SVG 原件复制要求 input 与 output 数量一致（当前 ${inputs.length} vs ${outputs.length}）。`);
   }
-  const produced = [];
-  for (let i = 0; i < inputs.length; i++) {
-    const inp = inputs[i], out = outputs[i];
-    if (path.extname(inp.rel).toLowerCase() !== path.extname(out.rel).toLowerCase()) {
-      return waiting('extension_mismatch', `原件同字节复制不得改扩展名：${inp.rel} → ${out.rel}`);
-    }
-    const bytes = fs.readFileSync(inp.abs);
+  const copies = [];
+  for (const [i, inp] of inputs.entries()) {
+    const out = outputs[i], bytes = fs.readFileSync(inp.abs), twin = inputs.find((o, k) => exts[k] === '.mmd' && path.parse(o.rel).name === path.parse(inp.rel).name);
+    if (exts[i] !== path.extname(out.rel).toLowerCase()) return waiting('extension_mismatch', `原件同字节复制不得改扩展名：${inp.rel} → ${out.rel}`);
     if (!bytes.length) return waiting('empty_input', `输入原件为空文件：${inp.rel}`);
+    if (exts[i] === '.svg' && twin) {
+      const { bound, current } = svgBinding(bytes.toString('utf8'), fs.readFileSync(twin.abs, 'utf8'));
+      if (bound && bound !== current) return waiting('figure_source_mismatch', `${inp.rel} 是照旧图源做的，与同批的 ${twin.rel} 不是一版。请先重做这张图`);
+    }
+    copies.push({ inp, out, bytes });
+  }
+  const produced = [];
+  for (const { inp, out, bytes } of copies) {
     const sha = writeVerifiedBytes(out.abs, bytes);
     produced.push(out.rel);
     observations.push(`${out.rel}：已从 ${inp.rel} 同字节复制并核验读回（sha256:${sha.slice(0, 16)}）`);

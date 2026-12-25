@@ -13,6 +13,7 @@ import yaml
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import end_target  # noqa: E402
+from ext_workspace import AWAITING_HOST, HOST_READS_PUBLICLY, archive_with_named_original, placed_package  # noqa: E402
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -513,6 +514,27 @@ class S10NeutralWorkspaceAndHostRoutingTest(unittest.TestCase):
                     },
                 }, ensure_ascii=False), encoding="utf-8")
 
+                # 归档办完了，但读不到现在的正式清单，不知道现在这一组送到没有：仍不投递，零子进程
+                with mock.patch("sys.stdout", new_callable=io.StringIO) as out_unread:
+                    ret_unread = rmc.command_resume_update(suite_id, "auto-topup", "/story update AR90006", authorize_update=True)
+                self.assertEqual(1, ret_unread, out_unread.getvalue())
+                self.assertIn("不是现在这一组", out_unread.getvalue())
+                self.assertEqual([], spawned_cmds)
+
+                # 产品真归档一次。用户点名的原件后来换了或没了，副本和平台上的件都没动，仍不投递；换回原样才往下走
+                (ar_dir / "story-src" / "publish.json").unlink()
+                shutil.copytree(placed_package() / "doc" / "extensions", ws / "doc" / "extensions", dirs_exist_ok=True)
+                named = archive_with_named_original(ws, "AR90006", req_sys)
+                kept = named.read_bytes()
+                for spoil in (lambda: named.write_bytes(b"changed\n"), named.unlink):
+                    spoil()
+                    with mock.patch("sys.stdout", new_callable=io.StringIO) as out_named:
+                        self.assertEqual(1, rmc.command_resume_update(suite_id, "auto-topup", "/story update AR90006", authorize_update=True), out_named.getvalue())
+                    self.assertIn("与用户给的原件不是同一份", out_named.getvalue())
+                    self.assertEqual([], spawned_cmds)
+                    self.assertFalse((old_run / "update.json").exists())
+                named.write_bytes(kept)
+
                 # 3c-unauth) 已有检查点且前置回执齐全，但未传 --authorize-update 时必须拒绝、零子进程/零投递/零写入
                 inv_before_unauth = len(invoked_subcmds)
                 with mock.patch("sys.stdout", new_callable=io.StringIO) as out_unauth:
@@ -980,21 +1002,34 @@ class S10NeutralWorkspaceAndHostRoutingTest(unittest.TestCase):
                 self.assertEqual("export const v = 2;\n",
                                  (demo / "02-Feature" / "WalletMain" / "Demo.ets").read_text(encoding="utf-8"))
 
-                # ③b) 实际改受测副本的机制文件：按当轮原件核出受污染段，清洁初段不受牵连；只读诊断在无基线时报证据不足。
+                # ③b) 实际改受测副本的受管机制文件：按当轮原件核出受污染段，清洁初段不受牵连；只读诊断在无基线时报证据不足。
+                # 运行中合法写项目知识与宿主选择是业务变化，另列，不判污染。
                 # 套件聚合 helper 的结论不冒签正式回流；command_finalize 不重算它，这里不声称它自动拦截。
                 for cid in cases:
                     mech = ws_by_case[cid] / "doc" / "extensions" / "devops" / "base" / "hooks"
                     mech.mkdir(parents=True, exist_ok=True)
                     (mech / "probe.mjs").write_text("export const probe = 1;\n", encoding="utf-8")
+                    host_mf = ws_by_case[cid] / "doc" / "extensions" / "manifest.yaml"
+                    host_mf.write_text("plugins: {devops: {bindings: {story-policy: false}, files: {base/hooks/probe.mjs: x}}}\n", encoding="utf-8")
                 _path, suite_fin = rmc.load_suite(suite_id)
                 self.assertFalse(rmc.mechanism_contamination(suite_fin)["case_mechanism"][b]["verified"],
                                  "没有起跑基线时只读诊断报证据不足，不当干净")
                 for cid in cases:
                     rmc.write_json(suite_dir / "cases" / cid / "mechanism-baseline.json",
-                                   rmc.tree_identity(ws_by_case[cid] / "doc" / "extensions"))
+                                   rmc.installed_identity(ws_by_case[cid] / "doc" / "extensions"))
                 rmc.write_json(suite_dir / "workspace-boundary.json",
                                {"identity": {"dev_source": rmc.tree_identity(rmc.DEV_SOURCE)}})
                 _path, suite_fin = rmc.load_suite(suite_id)
+                self.assertEqual("finished", rmc.finalize_suite_status(suite_fin))
+                ext_b = ws_by_case[b] / "doc" / "extensions"
+                (ext_b / "devops" / "knowledge").mkdir(parents=True, exist_ok=True)
+                (ext_b / "devops" / "knowledge" / "manifest.yaml").write_text("entries: []\n", encoding="utf-8")
+                (ext_b / "manifest.yaml").write_text((ext_b / "manifest.yaml").read_text(encoding="utf-8").replace(
+                    "story-policy: false", "story-policy: true"), encoding="utf-8")
+                adapted = rmc.mechanism_contamination(suite_fin)["case_mechanism"][b]
+                self.assertTrue(adapted["verified"] and adapted["clean"], adapted)
+                self.assertEqual((["manifest.yaml"], ["devops/knowledge/manifest.yaml"]),
+                                 ([c["path"] for c in adapted["project_changes"]["changed"]], adapted["project_changes"]["added"]))
                 self.assertEqual("finished", rmc.finalize_suite_status(suite_fin))
                 mech_b = ws_by_case[b] / "doc" / "extensions" / "devops" / "base" / "hooks"
                 (mech_b / "probe.mjs").write_text("export const probe = 2;\n", encoding="utf-8")
@@ -1003,7 +1038,7 @@ class S10NeutralWorkspaceAndHostRoutingTest(unittest.TestCase):
                 drift = rmc.mechanism_contamination(suite_fin)["case_mechanism"][b]
                 self.assertTrue(drift["verified"] and not drift["clean"], drift)
                 self.assertEqual(["devops/base/hooks/probe.mjs"], [c["path"] for c in drift["changed"]], drift)
-                self.assertEqual(["devops/base/hooks/added.mjs"], drift["added"], drift)
+                self.assertIn("devops/base/hooks/added.mjs", drift["project_changes"]["added"], "未登记文件归工程，不冒充受管机制")
                 self.assertEqual("harness_contaminated", rmc.finalize_suite_status(suite_fin))
                 kept_b = _verify(b)
                 self.assertTrue(kept_b["ok"] and kept_b["formal_scoring_allowed"], kept_b)
@@ -1043,6 +1078,19 @@ class Batch1RolePreflightAndRuntimeCacheTests(unittest.TestCase):
         self.skipTest("缺少带 ts-node 与 adapter-model.ts 的候选 Framework")
         raise AssertionError("unreachable")
 
+    def test_7_2_an_unready_role_stops_the_start_before_anything_is_cleaned(self) -> None:
+        """角色没就绪，开跑命令在清理临时现场与建 suite 之前就停。"""
+        from unittest import mock  # noqa: PLC0415
+        sys.path.insert(0, str(ROOT / "test" / "scripts"))
+        import run_multi_case as rmc  # noqa: PLC0415
+        blocked = {"ready": False, "configurations": [], "blockers": ["只读审读不可用"]}
+        with mock.patch.object(rmc, "preflight_cli_roles", return_value=blocked), mock.patch.object(rmc, "create_suite") as mock_create:
+            with self.assertRaises(SystemExit) as ctx:
+                rmc.command_start(rmc.select_cases(["car-key-sharing"], False), "suite-blocked", 1, non_sandbox_authorized=True)
+            self.assertIn("只读角色预检未通过", str(ctx.exception))
+            mock_create.assert_not_called()
+
+    @unittest.skipUnless(HOST_READS_PUBLICLY, AWAITING_HOST)
     def test_7_2_role_preflight_blocks_start_before_cleanup_and_uses_native_verifier(self) -> None:
         import os  # noqa: PLC0415
         import shutil  # noqa: PLC0415
@@ -1145,15 +1193,6 @@ class Batch1RolePreflightAndRuntimeCacheTests(unittest.TestCase):
             self.assertFalse(by_role["managed_readonly_reviewer"]["available"], blocked_res)
             self.assertIn("provider_authorization_unsupported", by_role["managed_author"]["reason"] or "")
             self.assertIn("provider_authorization_unsupported", by_role["managed_readonly_reviewer"]["reason"] or "")
-
-            # 3) command_start 在清理临时现场与建 suite 之前先拦截
-            with mock.patch.object(rmc, "preflight_cli_roles", return_value=blocked_res), \
-                    mock.patch.object(rmc, "create_suite") as mock_create:
-                with self.assertRaises(SystemExit) as ctx:
-                    rmc.command_start(rmc.select_cases(["car-key-sharing"], False), "suite-blocked", 1,
-                                      non_sandbox_authorized=True)
-                self.assertIn("只读角色预检未通过", str(ctx.exception))
-                mock_create.assert_not_called()
 
     def test_7_2_runtime_cache_isolation_avoids_write_boundary_false_fail_and_catches_real_violation(self) -> None:
         import os  # noqa: PLC0415

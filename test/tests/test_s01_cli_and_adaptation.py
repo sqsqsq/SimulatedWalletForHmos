@@ -22,7 +22,7 @@ sys.path.insert(0, str(SCRIPTS))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import publish_to_demo  # noqa: E402
-from ext_workspace import DEV_EXT, DEV_SOURCE, link_framework  # noqa: E402
+from ext_workspace import AWAITING_HOST, HOST_READS_PUBLICLY, DEV_EXT, DEV_SOURCE, FULL_PACKAGE, MaterialTalk, link_framework, link_harness_yaml, set_binding  # noqa: E402
 
 CLI = DEV_EXT / "base" / "skills" / "story" / "scripts" / "core" / "story-cli.mjs"
 
@@ -50,11 +50,15 @@ class StoryCliStatusAndNextTests(unittest.TestCase):
             "schema_version": "2.0", "project_name": "S01Probe",
             "paths": {"extension_dir": "doc/extensions", "features_dir": "doc/features"},
         }, indent=2) + "\n", encoding="utf-8")
+        link_harness_yaml(self.root)
+        shutil.copytree(FULL_PACKAGE, self.root / "doc" / "extensions" / "devops")
 
     def test_next_initializes_idempotently_and_rejects_legacy_2x_flow(self) -> None:
         """S03/G2：help、只读 status 与参数校验零写盘；已退出 next 明拒；init 仅取材即止（零 state.json/蓝图/usage）；旧 2.x flow 与 schema 5 明拒并保原件。"""
         usage_file = self.root / "doc" / "usage.json"
-        before = sorted(p.relative_to(self.root).as_posix() for p in self.root.rglob("*"))
+        # 接入的 Framework 不算工程自己的文件，固定回件的查询日志记在那里
+        files = lambda: sorted(rel for p in self.root.rglob("*") if not (rel := p.relative_to(self.root).as_posix()).startswith("framework"))  # noqa: E731
+        before = files()
 
         # 公开帮助与参数校验（未初始化）：可运行 help 分派到每条命令，非法参数点名规则
         h_all = _run(["node", str(CLI), "--help"], self.root)
@@ -81,6 +85,10 @@ class StoryCliStatusAndNextTests(unittest.TestCase):
             self.assertEqual(0, r1.returncode, r1.stdout + r1.stderr)
             self.assertEqual(r1.stdout, r2.stdout, "连续两次只读 status 输出不一致")
             doc = json.loads(r1.stdout)
+            self.assertRegex(doc["inventory"].pop("inventory_sha256"), "^[0-9a-f]{64}$")
+            # 没有原请求可核时五个结论都是未知，不说成“没有”
+            self.assertEqual([(key, "unknown") for key in ("review_history", "review_current", "local_current", "publication_complete", "request_complete")],
+                             [(row["key"], row["state"]) for row in doc.pop("conclusions")])
             self.assertEqual({
                 "ok": True,
                 "feature": feat,
@@ -89,14 +97,18 @@ class StoryCliStatusAndNextTests(unittest.TestCase):
                 "output_root": f"doc/features/{feat}",
                 "story_path": f"doc/features/{feat}/AR/story.md",
                 "inventory": {
-                    "inbox": "inbox",
-                    "exists": False,
+                    "feature": feat,
+                    "source": expected_src,
+                    "feature_root": f"doc/features/{feat}",
+                    "inbox": {"path": f"doc/features/{feat}/inbox", "exists": False},
+                    "receipt": None,
                     "items": [],
+                    "metadata": [],
                     "missing": [],
                     "gaps": [],
                 },
             }, doc)
-        self.assertEqual(before, sorted(p.relative_to(self.root).as_posix() for p in self.root.rglob("*")),
+        self.assertEqual(before, files(),
                          "help / 只读 status / 参数校验都不应写盘或建 usage")
 
         # 旧版 2.x story-flow.json：status 明拒、原件与现场零改动
@@ -105,39 +117,32 @@ class StoryCliStatusAndNextTests(unittest.TestCase):
         leg_file = leg_dir / "story-flow.json"
         leg_bytes = b'{"schema":7,"status":"gathering"}\n'
         leg_file.write_bytes(leg_bytes)
-        leg_before = sorted(p.relative_to(self.root).as_posix() for p in self.root.rglob("*"))
+        leg_before = files()
         r_leg = _run(["node", str(CLI), "status", "--feature", "LEGACY-1", "--project-root", str(self.root), "--json"], self.root)
         self.assertEqual(1, r_leg.returncode, r_leg.stdout + r_leg.stderr)
         err = json.loads(r_leg.stdout)
         self.assertFalse(err["ok"])
         self.assertEqual("legacy_2x_flow_unsupported", err["error"]["rule"])
         self.assertEqual("doc/features/LEGACY-1/AR/story-src/story-flow.json", err["error"]["path"])
-        # check --deliver 同样统一经过 loadStateForFeature，不走旧 fallback 并点名 story-flow.json
+        # check 同样拒绝，并点名 story-flow.json
         (self.root / "doc" / "features" / "LEGACY-1" / "AR" / "story.md").write_text("# LEGACY-1 旧稿\n", encoding="utf-8")
-        r_chk_del = _run(["node", str(CLI), "check", "--deliver", "--feature", "LEGACY-1", "--project-root", str(self.root), "--json"], self.root)
+        r_chk_del = _run(["node", str(CLI), "check", "--feature", "LEGACY-1", "--project-root", str(self.root), "--json"], self.root)
         self.assertEqual(1, r_chk_del.returncode, r_chk_del.stdout + r_chk_del.stderr)
         chk_doc = json.loads(r_chk_del.stdout)
         self.assertFalse(chk_doc["deliverable"])
         self.assertTrue(any("story-flow.json" in p for p in chk_doc["problems"]), chk_doc)
         (self.root / "doc" / "features" / "LEGACY-1" / "AR" / "story.md").unlink()
         self.assertEqual(leg_bytes, leg_file.read_bytes())
-        self.assertEqual(leg_before, sorted(p.relative_to(self.root).as_posix() for p in self.root.rglob("*")),
+        self.assertEqual(leg_before, files(),
                          "旧 2.x 现场被拒时不应新建 state.json 或改写任何文件")
 
-        # 旧版 schema 5 materials.json：import 与 imagesIn 统一明拒，不静默归一化为 schema 5
+        # 旧版 schema 5 materials.json：import 明拒，不静默归一化为 schema 5
         sch5_dir = self.root / "doc" / "features" / "LEGACY-MAT" / "AR" / "story-src"
         sch5_dir.mkdir(parents=True, exist_ok=True)
         (sch5_dir / "materials.json").write_text('{"schema":5,"feature":"LEGACY-MAT","sources":[],"materials":[]}\n', encoding="utf-8")
         r_sch5_imp = _run(["node", str(CLI), "import", "--feature", "LEGACY-MAT", "--project-root", str(self.root), "--json"], self.root)
         self.assertEqual(1, r_sch5_imp.returncode, r_sch5_imp.stdout + r_sch5_imp.stderr)
         self.assertIn("schema 1", r_sch5_imp.stdout + r_sch5_imp.stderr)
-        fig_mod = (DEV_EXT/"base/skills/story/scripts/core/figures.mjs").resolve().as_uri()
-        probe = ("const {imagesIn} = await import(process.argv[1]);"
-                 "process.stdout.write(JSON.stringify({img:imagesIn({schema:5,materials:[]})}));")
-        r_probe = _run(["node","--input-type=module","-e",probe,fig_mod],self.root)
-        self.assertEqual(0,r_probe.returncode,r_probe.stderr)
-        p_res=json.loads(r_probe.stdout)
-        self.assertIn("schema 1", p_res["img"]["gap"], p_res)
 
         # S03 init：仅拉取/转换本地材料即止，不创建 state.json、不建蓝图、不写 doc/usage.json
         loc_inbox = self.root / "doc" / "features" / "LOCAL-17" / "inbox"
@@ -152,22 +157,18 @@ class StoryCliStatusAndNextTests(unittest.TestCase):
         self.assertFalse((self.root / "doc" / "features" / "LOCAL-17" / "AR" / "story-src" / "state.json").exists())
         self.assertFalse((self.root / "doc" / "features" / "LOCAL-17" / "blueprint").exists())
         self.assertFalse(usage_file.exists(), "story-cli init 仅取材，不预写 doc/usage.json")
-        self.assertNotIn("confirmation_handoff", d_init, "独立 init 不带 --session-ref 时不附加确认交接块")
+        self.assertNotIn("confirmation_handoff", d_init, "没给本次起点的独立取材不附加要问用户的问题")
 
-        # S01 返修3：带 --session-ref 时 init 直接返回 confirmation_handoff（免额外 status 往返），
-        # 且 --request-file 缺失时 status 与 import 均明拒，不降级猜最近或默认单
-        r_init_s = _run(
-            ["node", str(CLI), "init", "LOCAL-17", "--session-ref", "s1#u1", "--project-root", str(self.root), "--json"],
-            self.root,
-        )
-        self.assertEqual(0, r_init_s.returncode, r_init_s.stdout + r_init_s.stderr)
-        d_init_s = json.loads(r_init_s.stdout)
-        handoff = d_init_s.get("confirmation_handoff") or {}
-        self.assertEqual("s1#u1", handoff.get("session_ref"))
-        self.assertEqual("u1", handoff.get("user_id"))
-        self.assertEqual("doc/features/LOCAL-17/inbox", handoff.get("inbox_rel"))
-        self.assertEqual(["import", "--feature", "LOCAL-17", "--session-ref", "s1#u1", "--json"], handoff.get("next_import_args"))
-        self.assertEqual(1, len(handoff.get("inbox_items") or []))
+        # 给了原请求，取件的同时就交回要问的那一句和答复后照抄的参数，不用再查一次状态
+        view = MaterialTalk(self.root, "LOCAL-17", "doc/features/LOCAL-17/request.json").take()
+        handoff = view["confirmation_handoff"]
+        self.assertIn("补充材料请放到 doc/features/LOCAL-17/inbox/", handoff["facts"])
+        self.assertIn("LOCAL-17 现有 1 份材料", handoff["ask"])
+        self.assertEqual(view["inventory"]["inventory_sha256"], handoff["inventory_sha256"])
+        self.assertEqual(["import", "--feature", "LOCAL-17", "--request-file", "doc/features/LOCAL-17/request.json", "--basis", "reply",
+                          "--question", handoff["ask"], "--shown-inventory", handoff["inventory_sha256"], "--json"], handoff["next_import_args"])
+        self.assertEqual(1, len(view["inventory"]["items"]))
+        # 指明的原请求不存在，状态和导入都停下，不改用最近一张
 
         for sub in ("status", "import"):
             bad_req = _run(
@@ -180,6 +181,7 @@ class StoryCliStatusAndNextTests(unittest.TestCase):
 
 
 class S01IsolatedInstallAnd1xMigrationTests(unittest.TestCase):
+    @unittest.skipUnless(HOST_READS_PUBLICLY, AWAITING_HOST)
     def test_new_install_1x_migration_conflict_protection_and_reentry(self) -> None:
         if shutil.which("node") is None or shutil.which("git") is None:
             self.skipTest("需要 node 与 git")
@@ -306,7 +308,7 @@ class S01IsolatedInstallAnd1xMigrationTests(unittest.TestCase):
             r_ent = _run(["node", str(entries_mjs), "--project-root", str(repo), "--action", "check"], repo)
             self.assertEqual(0, r_ent.returncode, r_ent.stdout + r_ent.stderr)
 
-            # 关联项1：两座已选宿主桥（opencode + claude）只缺一座时，entries check / adapt-scan --status / --check 共享同一原生判定并全部拒绝
+            # 关联项1：两座已选宿主桥（opencode + claude）只缺一座时，三个入口都报出同一个安装状态；缺桥只算安装问题，不改变知识适配结论
             cfg_path = repo / "framework.config.json"
             cfg_orig = cfg_path.read_text(encoding="utf-8")
             try:
@@ -314,14 +316,17 @@ class S01IsolatedInstallAnd1xMigrationTests(unittest.TestCase):
                 cfg_two["materialized_adapters"] = ["opencode", "claude"]
                 cfg_path.write_text(json.dumps(cfg_two, indent=2) + "\n", encoding="utf-8")
                 r_ent_miss = _run(["node", str(entries_mjs), "--project-root", str(repo), "--action", "check"], repo)
-                self.assertEqual(1, r_ent_miss.returncode, f"两座已选桥缺 claude 桥时 entries check 必须拦截：{r_ent_miss.stdout}{r_ent_miss.stderr}")
+                self.assertEqual(0, r_ent_miss.returncode, r_ent_miss.stderr)
+                miss = json.loads(r_ent_miss.stdout)
+                self.assertEqual("missing_bridge", miss["status"], miss)
+                self.assertTrue(any("CLAUDE.md" in p or ".claude" in p for p in miss["problems"]), miss["problems"])
                 r_st_miss = _run(["node", str(scan), "--status", "--target", str(repo)], repo)
-                self.assertEqual(1, r_st_miss.returncode, f"缺一座桥时 adapt-scan --status 必须拒报可用：{r_st_miss.stdout}{r_st_miss.stderr}")
+                self.assertEqual(0, r_st_miss.returncode, r_st_miss.stderr)
                 st_miss_doc = json.loads(r_st_miss.stdout)
-                self.assertFalse(st_miss_doc.get("adaptation_complete"), st_miss_doc)
-                self.assertTrue((st_miss_doc.get("entries") or {}).get("problems"), st_miss_doc)
+                self.assertEqual("missing_bridge", st_miss_doc["entries"]["status"], st_miss_doc["entries"])
+                self.assertFalse([r for r in st_miss_doc["pending_reasons"] if "bridge" in r or "entries" in r], "入口缺桥是安装问题，不算知识待办")
                 r_chk_miss = _run(["node", str(scan), "--check", "--target", str(repo)], repo)
-                self.assertNotEqual(0, r_chk_miss.returncode, r_chk_miss.stdout + r_chk_miss.stderr)
+                self.assertIn("missing_bridge", r_chk_miss.stdout)
             finally:
                 cfg_path.write_text(cfg_orig, encoding="utf-8")
 
@@ -349,16 +354,7 @@ class S01EntryRoutingAndVerifierIsolationTests(unittest.TestCase):
             """,
         )
 
-    def _toggle_binding(self, repo: Path, action: str, binding: str) -> None:
-        harness = repo / "framework" / "harness"
-        ts_reg = str(harness / "node_modules" / "ts-node" / "register" / "transpile-only.js")
-        res = _run(
-            ["node", "-r", ts_reg, str(harness / "scripts" / "extension.ts"),
-             action, "--project-root", str(repo), "--ability", "devops", "--binding", binding],
-            harness,
-        )
-        self.assertEqual(0, res.returncode, res.stdout + res.stderr)
-
+    @unittest.skipUnless(HOST_READS_PUBLICLY, AWAITING_HOST)
     def test_s01_entry_routes_four_toggle_states_verifier_isolation_and_upgrade(self) -> None:
         if shutil.which("node") is None or shutil.which("git") is None:
             self.skipTest("需要 node 与 git")
@@ -386,23 +382,12 @@ class S01EntryRoutingAndVerifierIsolationTests(unittest.TestCase):
             self.assertIn("base/skills/story/reference/knowledge/protocol.md", routes_on)
             self.assertNotIn("base/skills/story/phases/update.md", routes_on)
             self.assertNotIn("base/skills/story/SKILL.md", routes_on)
-            self.assertIn("开发或更新一张需求单，先查原运行", routes_on)
-            self.assertIn("材料确认段取件盘点", routes_on)
-            self.assertIn("完整开发继续原请求，只有单独取件才到此结束", routes_on)
-            self.assertIn("按已装 Story Skill 的使用记录段结算", routes_on)
-
-            # 核已装 SKILL.md 覆盖五类入口分流且导入细节仅留 rules/inbox_import.md
-            skill_text = (repo / "doc" / "extensions" / "devops" / "base" / "skills" / "story" / "SKILL.md").read_text(encoding="utf-8")
-            for required_clause in (
-                "已有运行沿原请求接续",
-                "保留发起委托时的原生引用",
-                "无单日常微改",
-                "只有明确单号或明确目录才走单据盘点与补料确认",
-                "--prepare-run --run-mode attended",
-                "rules/inbox_import.md",
-                "只取材料，交本批即止",
-            ):
-                self.assertIn(required_clause, skill_text, f"已装 SKILL.md 缺少入口分流要素：{required_clause}")
+            # 送到的提示就是清单里写的那一句。页面里的命令、链接和锚点由提示页检查核
+            declared = {name: row["summary"] for name, row in yaml.safe_load((DEV_SOURCE / "devops/manifest.yaml").read_text(encoding="utf-8"))["bindings"].items()
+                        if row["at"] == "project.entry@1"}
+            self.assertEqual({"story-update-entry", "project-knowledge-entry", "usage-entry"}, set(declared))
+            for summary in declared.values():
+                self.assertIn(summary, routes_on)
 
             vk_on = {b["id"]: b for b in both_on["vk"]["bindings"] if b["ability"] == "devops"}
             self.assertTrue(vk_on["story-update-entry"]["enabled"])
@@ -415,41 +400,39 @@ class S01EntryRoutingAndVerifierIsolationTests(unittest.TestCase):
                 self.assertFalse(p.endswith("phases/update.md"), b)
                 self.assertFalse(p.endswith("skills/story/SKILL.md"), b)
 
-            # 两份边界页正文核查：仅流程边界，不含命令、不互相夹带动作、不产生业务验收要求
+            # 两份入口页只分流和说明时点，不含命令，也不互相夹带动作
             upd_body = (repo / vk_on["story-update-entry"]["path"]).read_text(encoding="utf-8")
             usg_body = (repo / vk_on["usage-entry"]["path"]).read_text(encoding="utf-8")
             for body, name in ((upd_body, "story-update-entry.md"), (usg_body, "usage-entry.md")):
-                self.assertIn("不产生业务需求或工程验收要求", body, name)
                 for forbidden in ("story-cli", "--prepare-run", "--finalize", "/story "):
                     self.assertNotIn(forbidden, body, f"{name} 不应含命令 {forbidden}")
             self.assertNotIn("结算", upd_body, "story-update-entry.md 不得夹带使用记录结算")
             self.assertNotIn("补料", usg_body, "usage-entry.md 不得夹带补料动作")
 
             # 2) 仅关 usage-entry：物化入口与独核集合均少 usage-entry，开发提示保持不受影响
-            self._toggle_binding(repo, "disable", "usage-entry")
+            set_binding(repo, "usage-entry", False)
             only_upd = self._inspect_entry_and_verifier(repo)
             self.assertIn("story-update-entry.md", only_upd["routes"])
             self.assertNotIn("usage-entry.md", only_upd["routes"])
-            self.assertNotIn("使用记录段结算", only_upd["routes"])
+            self.assertNotIn(declared["usage-entry"], only_upd["routes"])
             vk_only_upd = {b["id"]: b for b in only_upd["vk"]["bindings"] if b["ability"] == "devops"}
             self.assertTrue(vk_only_upd["story-update-entry"]["enabled"])
             self.assertFalse(vk_only_upd["usage-entry"]["selected"])
             self.assertFalse(vk_only_upd["usage-entry"]["enabled"])
 
             # 3) 仅开 usage-entry（关闭 story-update-entry）：只读结算页不得触发补料，且独核集合少 story-update-entry
-            self._toggle_binding(repo, "enable", "usage-entry")
-            self._toggle_binding(repo, "disable", "story-update-entry")
+            set_binding(repo, "usage-entry")
+            set_binding(repo, "story-update-entry", False)
             only_usg = self._inspect_entry_and_verifier(repo)
             self.assertNotIn("story-update-entry.md", only_usg["routes"])
-            self.assertNotIn("材料确认段取件盘点", only_usg["routes"])
-            self.assertNotIn("先查原运行", only_usg["routes"])
+            self.assertNotIn(declared["story-update-entry"], only_usg["routes"])
             self.assertIn("usage-entry.md", only_usg["routes"])
             vk_only_usg = {b["id"]: b for b in only_usg["vk"]["bindings"] if b["ability"] == "devops"}
             self.assertFalse(vk_only_usg["story-update-entry"]["selected"])
             self.assertTrue(vk_only_usg["usage-entry"]["enabled"])
 
             # 4) 两项全关：物化入口与独核均不含这两项，独立 Skill 桥仍可用
-            self._toggle_binding(repo, "disable", "usage-entry")
+            set_binding(repo, "usage-entry", False)
             both_off = self._inspect_entry_and_verifier(repo)
             self.assertNotIn("story-update-entry.md", both_off["routes"])
             self.assertNotIn("usage-entry.md", both_off["routes"])
@@ -474,7 +457,7 @@ class S01EntryRoutingAndVerifierIsolationTests(unittest.TestCase):
             old_mf["bindings"]["usage-entry"]["ref"] = "base/skills/story/SKILL.md"
             old_mf_p.write_text(yaml.safe_dump(old_mf, allow_unicode=True, sort_keys=False), encoding="utf-8")
             self.assertEqual("installed", publish_to_demo.install_extension(old_src, up_repo).status)
-            self._toggle_binding(up_repo, "disable", "usage-entry")
+            set_binding(up_repo, "usage-entry", False)
             # 升至当前开发源（版本不同，升级保留 usage-entry=false，且 story-update-entry 切换到独立边界页）
             up_res = publish_to_demo.install_extension(DEV_SOURCE, up_repo)
             self.assertEqual("installed", up_res.status, up_res.problems)
@@ -483,17 +466,13 @@ class S01EntryRoutingAndVerifierIsolationTests(unittest.TestCase):
             self.assertNotIn("base/skills/story/phases/update.md", up_state["routes"])
             self.assertNotIn("usage-entry.md", up_state["routes"], "升级后原停用的 usage-entry 必须保持关闭")
 
-            # 6) 实装 Skill 与共用材料确认对齐核查
-            skill_text = (up_repo / "doc/extensions/devops/base/skills/story/SKILL.md").read_text(encoding="utf-8")
-            update_text = (up_repo / "doc/extensions/devops/base/skills/story/phases/update.md").read_text(encoding="utf-8")
-            bp_author_text = (up_repo / "doc/extensions/devops/base/hooks/blueprint/author.md").read_text(encoding="utf-8")
-            self.assertIn("framework/docs/operations/project-entry.md", skill_text)
-            self.assertIn("framework/skills/project/goal-mode/SKILL.md", skill_text)
-            self.assertIn("--prepare-run --run-mode attended", skill_text)
-            self.assertIn("已放入，请导入", skill_text)
-            self.assertIn("现有材料就是全部，开始分析", skill_text)
-            self.assertIn("已放入，请导入", update_text)
-            self.assertIn("rules/inbox_import.md", bp_author_text)
+            # 6) 三个入口指向同一段材料确认，怎么问由回件给出
+            pages = up_repo / "doc/extensions/devops/base"
+            skill_text = (pages / "skills/story/SKILL.md").read_text(encoding="utf-8")
+            for field in ("`facts`", "`ask`", "`next_import_args`"):
+                self.assertIn(field, skill_text)
+            for page in ("skills/story/phases/update.md", "skills/story/rules/inbox_import.md"):
+                self.assertIn("SKILL.md#确认本轮材料", (pages / page).read_text(encoding="utf-8"), page)
 
 
 if __name__ == "__main__":

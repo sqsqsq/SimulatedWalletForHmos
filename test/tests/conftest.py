@@ -66,6 +66,7 @@ _calls: dict[str, float] = defaultdict(float)
 _test_start_ts = 0.0
 _node_outcomes: dict[str, str] = {}
 _workers: dict[str, dict] = {}
+_hosts: Counter = Counter()
 _deselected_nodes: list[str] = []
 
 
@@ -93,6 +94,7 @@ def pytest_runtest_setup(item):
     _spawns = 0
     _test_start_ts = time.time()
     _jobs_at_start = node_host_bridge.jobs
+    getattr(sys.modules.get("ext_workspace"), "HOST_KINDS", set()).clear()
     node_host_bridge.real_cli = bool(getattr(item.cls, "REAL_CLI", False) or getattr(item.module, "REAL_CLI", False))
     _saved_env = {k: os.environ.get(k) for k in _GUARDED_ENV_VARS}
 
@@ -113,6 +115,9 @@ def pytest_runtest_makereport(item, call):
         item.user_properties.append(("worker_id", os.environ.get("PYTEST_XDIST_WORKER", "master")))
         item.user_properties.append(("start_ts", round(_test_start_ts, 3)))
         item.user_properties.append(("end_ts", round(time.time(), 3)))
+        kinds = getattr(sys.modules.get("ext_workspace"), "HOST_KINDS", ())
+        if kinds:
+            item.user_properties.append(("host", "fixture"))
 
 
 def pytest_deselected(items):
@@ -139,6 +144,8 @@ def pytest_runtest_logreport(report):
         row[1] += 1
         row[2] += props.get("spawns", 0)
         row[3] += props.get("host_jobs", 0)
+        if props.get("host"):
+            _hosts[props["host"]] += 1
         wid = props.get("worker_id")
         if wid:
             wrec = _workers.setdefault(str(wid), {"tests": 0, "start_ts": None, "end_ts": None, "nodes": []})
@@ -181,6 +188,7 @@ def pytest_terminal_summary(terminalreporter):
             "failed_nodes": failed_nodes,
             "skipped_nodes": skipped_nodes,
             "deselected_nodes": deselected,
+            "hosts": dict(_hosts),
         }, ensure_ascii=False, indent=1), encoding="utf-8")
         terminalreporter.section("用时分栏（墙钟 / 类合计 / 节点 call）")
         terminalreporter.write_line(f"墙钟 {wall:.0f}s　类合计 {sum(s for _, (s, _, _, _) in classes):.0f}s"

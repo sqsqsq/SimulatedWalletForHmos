@@ -22,6 +22,7 @@ SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 import run_multi_case  # noqa: E402
 import end_target  # noqa: E402
+from ext_workspace import AWAITING_HOST, HOST_READS_PUBLICLY, archive_with_named_original, use_received_draft  # noqa: E402
 
 _SAVED_SUITE_ENV: dict[str, str | None] = {}
 _SUITE_ENV_KEYS = ("STORY_RUN_CONTROL_ROOT", "STORY_RUN_BUNDLE_ROOT", "STORY_RUN_BUNDLE_ALLOWED_ROOT")
@@ -200,6 +201,36 @@ class S10ControlSurfacePromptSegmentStopAndSourceGuard(unittest.TestCase):
                 after = run_multi_case.read_json(suite_dir / "suite.json")
                 self.assertEqual("running", after["case_states"]["auto-topup"]["status"])
                 self.assertEqual("stopped", after["case_states"]["car-key-sharing"]["status"])
+
+
+class OneRunPerRequirement(unittest.TestCase):
+    """每项需求只有一次获准的运行：内容被拒、鉴权失败和启动没得到确认，都不会自动起第二次。"""
+
+    def test_a_failed_run_is_never_started_again_by_itself(self) -> None:
+        config = run_multi_case.CLI_CONFIGURATIONS[0]
+        for kind, ended in (("content_policy_rejected", "content_policy_rejected"), ("auth_required", "cli_config_exhausted")):
+            with self.subTest(kind), tempfile.TemporaryDirectory() as tmp:
+                record = {"case": "case-x", "run_id": "r1", "status": "running", "cli_config_index": 0, "cli_config_id": config["id"]}
+                suite = {"bundle_root": tmp, "workspace_root": tmp, "case_states": {"case-x": record}}
+                with mock.patch.object(run_multi_case, "run_pointer_state", return_value={"status": "cli_failed", "failure_kind": kind, "run_id": "r1"}), \
+                        mock.patch.object(run_multi_case, "invoke_case") as started, mock.patch.object(run_multi_case, "create_case_workspace") as rebuilt:
+                    for _ in range(2):
+                        run_multi_case.process_retryable_failures(suite)
+                self.assertEqual((ended, True), (record["status"], record["retry_finalized"]), record)
+                started.assert_not_called()
+                rebuilt.assert_not_called()
+
+    def test_an_unconfirmed_start_is_not_repeated(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            case = {"case": "case-x", "workspace": tmp}
+            suite = {"bundle_root": tmp, "workspace_root": tmp, "case_states": {"case-x": case}}
+            with mock.patch.multiple(run_multi_case, seed_agent_adapter=mock.Mock(return_value={"status": "seeded"}), host_capabilities=mock.Mock(return_value={}),
+                                     ensure_case_git=mock.Mock(return_value={"status": "ready"}), dsh_host_problem=mock.Mock(return_value=None),
+                                     run_pointer_state=mock.Mock(return_value={"status": "cli_failed", "run_id": "r1"}),
+                                     invoke_case=mock.Mock(return_value=(1, None, "", "没有应答"))):
+                run_multi_case.start_one(case, suite)
+                self.assertEqual(1, run_multi_case.invoke_case.call_count)
+            self.assertEqual("coordinator_start_failed", case["status"])
 
 
 class S33ReworkFullChainTests(unittest.TestCase):
@@ -998,8 +1029,8 @@ class S07NeutralObservationAndUserChoiceTests(unittest.TestCase):
                 (run_car / rc.CONCLUDE_FILE).unlink(missing_ok=True)
 
                 # 7) 系统类 update_inputs 前置条件 & gate_phase_ready('archived') 与远端冲突检测
-                from ext_workspace import installed_package
-                shutil.copytree(installed_package()/"doc/extensions", ws_auto/"doc/extensions",dirs_exist_ok=True)
+                from ext_workspace import placed_package
+                shutil.copytree(placed_package()/"doc/extensions", ws_auto/"doc/extensions",dirs_exist_ok=True)
                 ok_pre, missing_pre, meta_pre = rc.check_update_preconditions(auto, cases[auto]["feature"], ws_auto, system_dir=root / "sys-missing")
                 self.assertFalse(ok_pre)
                 self.assertTrue(meta_pre["requires_submitted"])
@@ -1033,10 +1064,29 @@ class S07NeutralObservationAndUserChoiceTests(unittest.TestCase):
                     "feature": "AR90006", "workspace": str(ws_auto), "requirement_system_dir": str(req_sys),
                 }, "archived"))
                 (req_sys / "AR90006/design.md").write_bytes(story_bytes)
-                self.assertEqual([], end_target.story_submitted(ws_auto, "doc/features", "AR90006", req_sys))
-                self.assertTrue(run_multi_case.gate_phase_ready({
-                    "feature": "AR90006", "workspace": str(ws_auto), "requirement_system_dir": str(req_sys),
-                }, "archived"))
+                gate_record = {"feature": "AR90006", "workspace": str(ws_auto), "requirement_system_dir": str(req_sys)}
+                submitted = lambda: end_target.story_submitted(ws_auto, "doc/features", "AR90006", req_sys)  # noqa: E731
+                # 旧归档办完、三处正文一致，但读不到现在的正式清单，或清单里又多了一件，都不能算现在这一组送到了
+                self.assertIn("不是现在这一组", "".join(submitted()))
+                self.assertFalse(run_multi_case.gate_phase_ready(gate_record, "archived"))
+                use_received_draft(ws_auto, "AR90006", story_sha)
+                self.assertEqual([], submitted())
+                self.assertTrue(run_multi_case.gate_phase_ready(gate_record, "archived"))
+                use_received_draft(ws_auto, "AR90006", story_sha, attachments=[{"path": "docs/api.md", "remote_name": "api.md", "sha256": "1" * 64}],
+                               attachment_uses=[{"path": "docs/api.md", "uses": ["required"], "purpose": "接口说明", "basis_refs": ["policy"]}])
+                self.assertIn("docs/api.md 是后来加进", "".join(submitted()))
+                self.assertFalse(run_multi_case.gate_phase_ready(gate_record, "archived"))
+                # 产品真归档一次。之后用户点名的原件换了或没了，上传用的副本和平台都没动，也不能再算现在这一组送到了
+                (ar_src / "publish.json").unlink()
+                named = archive_with_named_original(ws_auto, "AR90006", req_sys)
+                kept = named.read_bytes()
+                self.assertEqual(([], True), (submitted(), run_multi_case.gate_phase_ready(gate_record, "archived")))
+                for spoil in (lambda: named.write_bytes(b"changed\n"), named.unlink):
+                    spoil()
+                    self.assertIn("与用户给的原件不是同一份", "".join(submitted()))
+                    self.assertFalse(run_multi_case.gate_phase_ready(gate_record, "archived"))
+                named.write_bytes(kept)
+                self.assertEqual(([], True), (submitted(), run_multi_case.gate_phase_ready(gate_record, "archived")))
 
                 # 8) 隔离签名无 [:5] 截断盲区：父清理 6 项后再加第 7 项（子会话），签名变化立即重新浮出
                 items_6 = [{"role": "parent", "session_id": "p", "segment": "initial", "kind": "relative_escape",
@@ -1115,10 +1165,8 @@ class S07NeutralObservationAndUserChoiceTests(unittest.TestCase):
                     mock.patch.object(end_target, "observe_native", return_value={
                         "framework_verified": True, "blueprint": None, "units": [],
                         "delivery_projection": {
-                            "kind": "initial_design_delivery", "feature": "AR90006", "run_id": "run-1",
-                            "status": "COMPLETED", "stage": "construction", "complete": True,
-                            "next_action": "delivery_completed", "issues": [],
-                            "current_disposition": {"completionEligible": True, "reasons": [], "workUnitResults": [{"status": "satisfied"}]},
+                            "feature": "AR90006", "run_id": "run-1", "status": "COMPLETED", "complete": True,
+                            "completion_target": "delivery", "next_action": "delivery_completed", "issues": [],
                         },
                     }):
                 obs = end_target.observe(
@@ -1153,8 +1201,7 @@ class S07NeutralObservationAndUserChoiceTests(unittest.TestCase):
                         "work_remaining_reasons": ["construction_pending"],
                         "units": [{
                             "change_unit_id": "cu-1", "feature_id": "AR90006",
-                            "design": {"verdict": "constructable", "issues": []},
-                            "scope": {"status": "not_frozen"}, "phases": {},
+                            "activities": [], "phases": {},
                         }],
                     }):
                 obs_bp = end_target.observe(
@@ -1200,16 +1247,16 @@ class S07NeutralObservationAndUserChoiceTests(unittest.TestCase):
             self.assertTrue(obs_zero_cu["unknown"])
             self.assertIsNone(obs_zero_cu["product_work_remaining"]["has_remaining"])
 
-            # 已有读回仍缺 completed_at 时不能算整次归档。
-            from ext_workspace import installed_package
-            shutil.copytree(installed_package()/"doc/extensions",ws/"doc/extensions",dirs_exist_ok=True)
+            # 正文读回过、整次没有记完成的，仍是待核的归档，不能算送到。
+            from ext_workspace import placed_package
+            shutil.copytree(placed_package()/"doc/extensions",ws/"doc/extensions",dirs_exist_ok=True)
             story_sha_r1 = hashlib.sha256((ws / "doc/features/AR90006/AR/story.md").read_bytes()).hexdigest()
             (ws / "doc/features/AR90006/AR/story-src/publish.json").write_text(json.dumps({
                 "schema": 1,"feature":"AR90006","archive":{"id":"a1",
-                "items":{"AR-design.md":{"local_sha256":story_sha_r1,"readback":{"sha256":story_sha_r1}}}},
+                "items":{"AR-design.md":{"local_path":"AR/story.md","remote_path":"design.md","local_sha256":story_sha_r1,"readback":{"sha256":story_sha_r1}}}},
             }), encoding="utf-8")
             sub_errs = end_target.story_submitted(ws, "doc/features", "AR90006", None)
-            self.assertTrue(any("completed_at" in e for e in sub_errs), sub_errs)
+            self.assertTrue(any("待核写入" in e for e in sub_errs), sub_errs)
 
             # 3) R4: 工作区内文件、demo 内文件、仓内 README.md、非 JSON、旧别名、错轮与非法窗口均被 _validate_early_end_ref 拒绝
             _, err_ws = rc._validate_early_end_ref(
@@ -1622,10 +1669,10 @@ class S07NeutralObservationAndUserChoiceTests(unittest.TestCase):
             (fdir / "inbox").mkdir(parents=True)
             (fdir / "inbox" / "数字车钥匙分享.docx").write_bytes(b"mock-docx")
 
-            from ext_workspace import link_framework, installed_package
+            from ext_workspace import link_framework, placed_package
             import run_case as rc
             link_framework(root)
-            shutil.copytree(installed_package() / "doc/extensions", root / "doc/extensions")
+            shutil.copytree(placed_package() / "doc/extensions", root / "doc/extensions")
             cli = "doc/extensions/devops/base/skills/story/scripts/core/story-cli.mjs"
             old = fdir / "goal-runs/old/manifest.json"
             old.parent.mkdir(parents=True)
@@ -1755,124 +1802,38 @@ class S07NeutralObservationAndUserChoiceTests(unittest.TestCase):
             self.assertFalse(end_target.observe(root, "doc/features", feature, {"kind":"delivery"},
                                                 case=None, story_build="")["reached"])
 
-            # ② 蓝图准入但工作单元未跑 work-unit-verifier（RUNNING / completionEligible=False / missing_evidence）
-            native_2 = {
-                "framework_verified": True, "blueprint_id": "ISSUE-206",
-                "blueprint": {"status": "ok", "admitted": True, "projection": "valid"},
-                "delivery_projection": {
-                    "kind": "initial_design_delivery", "feature": "ISSUE-206", "run_id": "r-2",
-                    "status": "RUNNING", "stage": "construction", "complete": False,
-                    "next_action": "construction", "issues": ["缺当前候选的独立验收原件"],
-                    "current_disposition": {
-                        "completionEligible": False, "reasons": ["缺当前候选的独立验收原件"],
-                        "workUnitResults": [{"expectation_number": 1, "status": "missing_evidence", "actual": "未运行 work-unit-verifier"}],
-                    },
-                },
-                "units": [{"change_unit_id": "cu-1", "feature_id": "ISSUE-206--cu-1", "design": {"verdict": "constructable", "issues": []}, "scope": {"status": "frozen"}, "phases": {}}],
-                "work_remaining": True, "work_remaining_reasons": ["缺当前候选的独立验收原件"], "problems": [],
-            }
-            with mock.patch.object(end_target, "blueprint_of", return_value="ISSUE-206"), \
-                    mock.patch.object(end_target, "observe_native", return_value=native_2):
-                obs_2 = end_target.observe(root, "doc/features", "ISSUE-206", {"kind": "delivery"}, case=None, story_build="")
-            self.assertFalse(obs_2["reached"])
-            self.assertTrue(any("missing_evidence" in m or "RUNNING" in m for m in obs_2["missing"]), obs_2["missing"])
+            # ② 只认宿主对整单的结论：没完成、停住、范围不是工程交付、不是本次运行，都不算到达
+            done = {"feature": "ISSUE-206", "run_id": "r-4", "request_run_id": "r-4", "status": "COMPLETED", "complete": True,
+                    "completion_target": "delivery", "next_action": "delivery_completed", "issues": [], "origin_gap": None}
+            unit = {"change_unit_id": "cu-1", "feature_id": "ISSUE-206--cu-1", "feature_path": "doc/features/ISSUE-206/cu-1", "activities": [], "phases": {}}
 
-            # ③ work-unit-verifier 留有 counterexample（即使退出码 0 也不得放行）
-            native_3 = {
-                "framework_verified": True, "blueprint_id": "ISSUE-206",
-                "blueprint": {"status": "ok", "admitted": True, "projection": "valid"},
-                "delivery_projection": {
-                    "kind": "initial_design_delivery", "feature": "ISSUE-206", "run_id": "r-3",
-                    "status": "HALTED", "stage": "construction", "complete": False,
-                    "next_action": "construction", "issues": ["存在未关闭反例"],
-                    "current_disposition": {
-                        "completionEligible": False, "reasons": ["存在未关闭反例"],
-                        "workUnitResults": [{"expectation_number": 2, "status": "counterexample", "actual": "日志打印了明文手机号"}],
-                    },
-                },
-                "units": [{"change_unit_id": "cu-1", "feature_id": "ISSUE-206--cu-1", "design": {"verdict": "constructable", "issues": []}, "scope": {"status": "frozen"}, "phases": {}}],
-                "work_remaining": True, "work_remaining_reasons": ["存在未关闭反例"], "problems": [],
-            }
-            with mock.patch.object(end_target, "blueprint_of", return_value="ISSUE-206"), \
-                    mock.patch.object(end_target, "observe_native", return_value=native_3):
-                obs_3 = end_target.observe(root, "doc/features", "ISSUE-206", {"kind": "delivery"}, case=None, story_build="")
-            self.assertFalse(obs_3["reached"])
-            self.assertTrue(any("counterexample" in m for m in obs_3["missing"]), obs_3["missing"])
+            def delivered(over, asked="r-4"):
+                native = {"framework_verified": True, "blueprint": {"status": "ok", "admitted": True, "projection": "valid"}, "problems": [],
+                          "units": [unit], "delivery_projection": {**done, **over}}
+                with mock.patch.object(end_target, "blueprint_of", return_value="ISSUE-206"), \
+                        mock.patch.object(end_target, "observe_native", return_value=native):
+                    return end_target.observe(root, "doc/features", "ISSUE-206", {"kind": "delivery"}, case=None, story_build="", run_id=asked)
 
-            # 排除只验证（completion_target=verification）与只设计（completion_target=design）
-            native_ver_only = {
-                "framework_verified": True, "blueprint_id": "ISSUE-206",
-                "blueprint": {"status": "ok", "admitted": True, "projection": "valid"},
-                "delivery_projection": {
-                    "kind": "initial_design_delivery", "feature": "ISSUE-206", "run_id": "r-v",
-                    "status": "COMPLETED", "stage": "construction", "complete": False,
-                    "completion_target": "verification", "next_action": "verification_completed", "issues": [],
-                    "current_disposition": {"completionEligible": True, "reasons": [], "workUnitResults": [{"status": "satisfied"}]},
-                },
-                "units": [], "work_remaining": True, "work_remaining_reasons": [], "problems": [],
-            }
-            with mock.patch.object(end_target, "blueprint_of", return_value="ISSUE-206"), \
-                    mock.patch.object(end_target, "observe_native", return_value=native_ver_only):
-                obs_v = end_target.observe(root, "doc/features", "ISSUE-206", {"kind": "delivery"}, case=None, story_build="")
-            self.assertFalse(obs_v["reached"])
-            self.assertTrue(any("仅验证" in m for m in obs_v["missing"]), obs_v["missing"])
+            for over, said, remaining in (
+                ({"complete": False, "status": "RUNNING", "next_action": "construction", "issues": ["缺当前候选的独立验收原件"]}, "缺当前候选的独立验收原件", True),
+                ({"complete": False, "status": "HALTED", "issues": ["日志打印了明文手机号"]}, "日志打印了明文手机号", True),
+                ({"complete": False, "next_action": "await_construction_approval", "owner": "user"}, "await_construction_approval", True),
+                ({"complete": None, "status": "RUNNING", "issues": ["原运行的整单结论无法核实"]}, "是否完成未知", None),
+                ({"completion_target": "verification"}, "仅验证", True), ({"completion_target": "design"}, "仅设计", True), ({"completion_target": "source"}, "仅取件", True),
+                ({"run_id": None}, "不能沿用其他运行", True), ({"feature": "ISSUE-207"}, "不能沿用其他运行", True), ({"request_run_id": "old"}, "不能沿用其他运行", True),
+                ({"origin_gap": "找不到用户原话"}, "找不到用户原话", True),
+            ):
+                seen = delivered(over)
+                self.assertFalse(seen["reached"], over)
+                self.assertIn(said, str(seen["missing"]), over)
+                self.assertIs(remaining, seen["product_work_remaining"]["has_remaining"], over)
 
-            # ④ 3.1 delivery 完整闭环：仅此处返回 True，且显式标注不签 B7/B8/受管 I8
-            native_4 = {
-                "framework_verified": True, "blueprint_id": "ISSUE-206",
-                "blueprint": {"status": "ok", "admitted": True, "projection": "valid"},
-                "delivery_projection": {
-                    "kind": "initial_design_delivery", "feature": "ISSUE-206", "run_id": "r-4",
-                    "status": "COMPLETED", "stage": "construction", "complete": True,
-                    "next_action": "delivery_completed", "issues": [],
-                    "current_disposition": {
-                        "completionEligible": True, "reasons": [],
-                        "verificationComplete": True,
-                        "workUnitResults": [
-                            {"expectation_number": 1, "status": "satisfied", "actual": "车钥匙卡片展示与分享入口闭环"},
-                            {"expectation_number": 2, "status": "satisfied", "actual": "日志脱敏与短值原样返回单测通过"},
-                        ],
-                    },
-                },
-                "units": [{
-                    "change_unit_id": "cu-1", "feature_id": "ISSUE-206--cu-1",
-                    "design": {"verdict": "constructable", "issues": []},
-                    "scope": {"status": "frozen", "run_id": "r-cu-1"},
-                    "work_unit_evidence": {"completionEligible": True, "reasons": [], "workUnitResults": [{"status": "satisfied"}]},
-                    "phases": {},
-                }],
-                "work_remaining": False, "work_remaining_reasons": [], "problems": [],
-            }
-            native_4["run_id"] = "r-4"
-            dp = native_4["delivery_projection"]
-            dp.update(request_run_id="r-4", owned_runs={"ISSUE-206--cu-1": "r-cu-1"},
-                      run_end={"run_id":"r-4", "status":"COMPLETED"})
-            dp["current_disposition"]["run_id"] = "r-4"
-            for row in dp["current_disposition"]["workUnitResults"]:
-                row["evidence"] = ["result.md"]
-            cu = native_4["units"][0]
-            cu["work_unit_evidence"].update(run_id="r-cu-1", candidateSha256="a"*64, verificationComplete=True,
-                                             workUnitResults=[dp["current_disposition"]["workUnitResults"][0]])
-            with mock.patch.object(end_target, "blueprint_of", return_value="ISSUE-206"), \
-                    mock.patch.object(end_target, "observe_native", return_value=native_4):
-                obs_4 = end_target.observe(root, "doc/features", "ISSUE-206", {"kind": "delivery"}, case=None, story_build="", run_id="r-4")
-            self.assertTrue(obs_4["reached"], obs_4["missing"])
-            self.assertEqual([], obs_4["missing"])
-            self.assertIn("B8_same_version_review", obs_4["unverified_upstream_boundaries"])
-            def reached():
-                return end_target._evaluate_delivery(native_4, "ISSUE-206", "r-4")[0]
-            for patch in ({"run_end": {"status":"COMPLETED","completion_target":"design","run_id":"r-4"}},
-                          {"kind":"goal_run", "status":"CHAIN_SLICE_COMPLETED"}, {"run_id":"old"},
-                          {"current_disposition":{"completionEligible":True}}, {"owned_runs": {}}):
-                with mock.patch.dict(dp, patch):
-                    self.assertFalse(reached(), patch)
-            with mock.patch.dict(cu, work_unit_evidence=None):
-                self.assertFalse(reached())
-            with mock.patch.dict(native_4, units=[]), mock.patch.dict(dp, owned_runs={}):
-                self.assertFalse(reached())
-                with mock.patch.dict(dp["current_disposition"], candidateSha256="b"*64):
-                    self.assertTrue(reached(), "合法未拆分工程")
-
+            # ③ 整单完成才到达，仍显式标注不签 B7/B8/受管 I8。没有命令记录时按需求找到的同一运行也算
+            for asked in ("r-4", None):
+                obs_4 = delivered({}, asked)
+                self.assertTrue(obs_4["reached"], obs_4["missing"])
+                self.assertEqual([], obs_4["missing"])
+                self.assertIn("B8_same_version_review", obs_4["unverified_upstream_boundaries"])
 
     def test_s01_observe_target_is_strictly_read_only_and_checks_isolated_framework(self) -> None:
         """S01 §5 完成条件 2：observe_target.mjs 运行前后被测目录无任何文件、时间戳或字节变化，缺隔离 framework 时明确报不可核。"""
@@ -1901,122 +1862,92 @@ class S07NeutralObservationAndUserChoiceTests(unittest.TestCase):
             (ws / "doc" / "features" / "ISSUE-206" / "inbox").mkdir(parents=True)
             (ws / "doc" / "features" / "ISSUE-206" / "inbox" / "notes.md").write_text("# req\n", encoding="utf-8")
 
-            def _snapshot(base: Path) -> list[tuple[str, int, int, str]]:
-                items = []
-                for p in sorted(base.rglob("*")):
-                    if "framework" in p.relative_to(base).parts[:1]:
-                        continue
-                    if p.is_file():
-                        st = p.stat()
-                        items.append((p.relative_to(base).as_posix(), st.st_size, st.st_mtime_ns,
-                                      hashlib.sha256(p.read_bytes()).hexdigest()))
-                return items
-
-            before = _snapshot(ws)
+            before = self._snapshot(ws)
             p_ok = subprocess.run(
                 ["node", str(obs_script), str(ws), "", "", "--feature", "ISSUE-206"],
                 capture_output=True, text=True, encoding="utf-8", timeout=120,
             )
-            after = _snapshot(ws)
+            after = self._snapshot(ws)
             self.assertEqual(0, p_ok.returncode, p_ok.stderr)
             self.assertEqual(before, after, "observe_target.mjs 运行后改变了被测目录文件或时间戳")
             doc = json.loads(p_ok.stdout)
             self.assertTrue(doc["framework_verified"])
             self.assertIsNone(doc["delivery_projection"])
-            self.assertIsNone(doc["materials"])
 
-            # 真受理、真实当前候选与原生投影。工具边界仅用本地 JS 语法检查，未执行应用编译。
+            # 3) 原生受理的运行按宿主回件判：运行号来自实际命令，回件给出整单结论；宿主改口就跟着改
             import run_case as rc
-            from ext_workspace import git_init_excluding_framework
-            git_init_excluding_framework(ws)
-            harness = ws / "framework/harness"
-            source = "01-Product/app/src/main/ets/simple.js"
-            file = ws / source
-            file.parent.mkdir(parents=True)
-            file.write_text("module.exports = 42;\n", encoding="utf8")
-            (ws / "build-profile.json5").write_text(json.dumps({
-                "app": {"products": [{"name": "default"}]},
-                "modules": [{"name":"app", "srcPath":"./01-Product/app"}]}), encoding="utf8")
-            subprocess.run(["git", "add", "framework.config.json", source, "build-profile.json5"], cwd=ws, check=True)
-            subprocess.run(["git", "-c", "user.name=Offline", "-c", "user.email=offline@example.org",
-                            "commit", "-qm", "base"], cwd=ws, check=True)
-            cmd = ["node", "-r", "ts-node/register/transpile-only", "scripts/goal-mode-entry.ts",
-                   "--prepare-run", "--run-mode", "attended", "--project-root", str(ws),
-                   "--feature", "ISSUE-206", "--requirement", "开发本地功能", "--adapter", "claude"]
-            result = subprocess.run(cmd, cwd=harness, capture_output=True, text=True, encoding="utf8")
-            self.assertEqual(0, result.returncode, result.stderr)
-            received = json.loads(result.stdout)
-            self.assertEqual("goal_run_prepared", received["type"])
-            out = root / "run"
-            out.mkdir()
-            evt = {"run_id": "outer", "type": "tool", "tool_call_id": "p", "tool_name": "pwsh",
-                   "tool_status": "completed", "tool_input": {"command": subprocess.list2cmdline(cmd)},
-                   "tool_output": result.stdout}
+            from ext_workspace import as_candidate, host_reply, use_host_replies
+            received, out, evt, look = self._received_goal(root, ws)
             stream = out / "events.jsonl"
-            stream.write_text(json.dumps(evt), encoding="utf8")
 
-            def inspect():
-                snap = _snapshot(ws)
-                with mock.patch.object(rc, "REPO_ROOT", ws):
-                    facts = rc.closure_facts("ISSUE-206", "intake", {"kind":"delivery"}, None, out_dir=out,
-                                             state={"run_id":"outer"}, user_choice_evidence={})
-                self.assertEqual(snap, _snapshot(ws))
-                return facts
+            def inspect(**over):
+                use_host_replies(ws, activities=[{"when": {"feature": "ISSUE-206", "run_id": received["run_id"]}, "reply": host_reply(
+                    "activities", **{"feature": "ISSUE-206", "run_id": received["run_id"], "status": "COMPLETED", "complete": True, **over})}])
+                return look(as_candidate(ws))
 
-            waiting = inspect()
+            waiting = inspect(status="RUNNING", complete=False)
             self.assertEqual(received["run_id"], waiting["maison_run_id"], waiting)
             self.assertFalse(waiting["target_closed"])
-            run_dir = Path(received["run_dir"])
-            check = subprocess.run(["node", "--check", source], cwd=ws, capture_output=True)
-            (run_dir / "compile.txt").write_bytes(check.stderr + f"exit={check.returncode}".encode())
-            # 给出工具事件原件。当前候选、直接检查的适用性、证据有效期和整体结论全部由 Maison 计算。
-            tool = r"""
-            const fs = require('node:fs'), path=require('node:path'), crypto=require('node:crypto');
-            const [root, run, source] = process.argv.slice(1);
-            const dir = path.dirname(run);
-            const manifest = JSON.parse(fs.readFileSync(run));
-            const id = manifest.run_id;
-            const util = name=>require('./scripts/utils/'+name+'.ts');
-            const candidate = util('work-unit-completion').captureWorkUnitCandidate(root, manifest.feature, id);
-            const targets=[source];
-            const inputs=util('request-execution-inputs').readRequestExecutionInputs(root, path.join(root,'framework'), 'compile', targets);
-            if (!inputs) throw Error('cannot observe inputs');
-            const log=path.join(dir,'events.jsonl');
-            const emit = event => fs.appendFileSync(log,JSON.stringify({ ...event,ts:new Date().toISOString(), run_id:id })+'\n');
-            emit({type:'run_start',phase_chain:[]});
-            emit({type:'work_unit_start',completion_target:'direct',required_operations:['compile']});
-            const tool = {invoke_id:'compile-1',phase:'compile',work_unit_evidence_tool:'compile',candidate_sha256:candidate};
-            const ref=path.relative(root,path.join(dir,'compile.txt')).replaceAll('\\','/');
-            const sha256=crypto.createHash('sha256').update(fs.readFileSync(path.join(root,ref))).digest('hex');
-            emit({...tool,type:'harness_start'});
-            emit({...tool,type:'harness_end',work_unit_tool_result:{operation:'compile',invoke_id:tool.invoke_id,executed:true,successful:process.argv[4] === "0",
-             evidence:[{path:ref,sha256}],binding:{targets,execution_sha256:inputs.sha256}}});
-            emit({type:'run_end',status:'COMPLETED',completion_target:'request'});
-            """
-            built = subprocess.run(cmd[:3] + ["-e", tool, str(ws), received["manifest"], source, str(check.returncode)],
-                                   cwd=harness, capture_output=True, text=True, encoding="utf8")
-            self.assertEqual(0, built.returncode, built.stderr)
             closed = inspect()
             self.assertTrue(closed["target_closed"], closed)
             self.assertTrue(closed["engineering_completed"])
             self.assertEqual({}, rc.run_gates("ISSUE-206", out, closed))
             self.assertNotIn("story", rc.build_phase_results("ISSUE-206", "intake", {}, closed))
-            # 仅查询旧单不签本轮完成。
+            frozen = json.loads((out / "host-replies.json").read_text(encoding="utf8"))
+            self.assertEqual({"kind": "activities", "feature": "ISSUE-206", "run_id": received["run_id"]}, frozen[0]["query"])
+            self.assertFalse(inspect(verification_only=True)["target_closed"])
+            # 仅查询旧单不签本轮完成：命令里没有受理，也没有原请求
             stream.write_text(json.dumps({**evt, "tool_input":{"command": "node scripts/goal-status.ts --json"}}),
                               encoding="utf8")
             self.assertFalse(inspect()["target_closed"])
-            stream.write_text(json.dumps(evt), encoding="utf8")
-            log = run_dir / "events.jsonl"
-            raw = log.read_text(encoding="utf8")
-            for target in ("design", "verification"):
-                log.write_text(raw.replace('"completion_target":"request"', '"completion_target":"' + target + '"'),
-                               encoding="utf8")
-                observed = inspect()
-                self.assertFalse(observed["target_closed"])
-                self.assertIn(target, str(observed["target_missing"]))
-            log.write_text(raw, encoding="utf8")
-            file.write_text("module.exports = 17;\n", encoding="utf8")
-            self.assertFalse(inspect()["target_closed"], "候选改变后不能借用旧验收")
+
+    @staticmethod
+    def _snapshot(base: Path) -> list[tuple[str, int, int, str]]:
+        """被测目录里每个文件的大小、时间和内容；框架目录不算。"""
+        rows = [(p, p.stat()) for p in sorted(base.rglob("*")) if "framework" not in p.relative_to(base).parts[:1] and p.is_file()]
+        return [(p.relative_to(base).as_posix(), st.st_size, st.st_mtime_ns, hashlib.sha256(p.read_bytes()).hexdigest()) for p, st in rows]
+
+    def _received_goal(self, root: Path, ws: Path):
+        """在 `ws` 里真实受理一次开发，留下受理命令的事件。返回受理回件、事件目录、那条事件和看完成事实的函数（看前看后零写盘）。"""
+        import run_case as rc
+        from ext_workspace import git_init_excluding_framework
+        git_init_excluding_framework(ws)
+        cmd = ["node", "-r", "ts-node/register/transpile-only", "scripts/goal-mode-entry.ts",
+               "--prepare-run", "--run-mode", "attended", "--project-root", str(ws),
+               "--feature", "ISSUE-206", "--requirement", "开发本地功能", "--adapter", "claude"]
+        result = subprocess.run(cmd, cwd=ws / "framework/harness", capture_output=True, text=True, encoding="utf8")
+        self.assertEqual(0, result.returncode, result.stderr)
+        received = json.loads(result.stdout)
+        self.assertEqual("goal_run_prepared", received["type"])
+        out = root / "run"
+        out.mkdir()
+        evt = {"run_id": "outer", "type": "tool", "tool_call_id": "p", "tool_name": "pwsh",
+               "tool_status": "completed", "tool_input": {"command": subprocess.list2cmdline(cmd)},
+               "tool_output": result.stdout}
+        (out / "events.jsonl").write_text(json.dumps(evt), encoding="utf8")
+
+        def look(env):
+            snap = self._snapshot(ws)
+            with mock.patch.object(rc, "REPO_ROOT", ws), mock.patch.dict(os.environ, env):
+                facts = rc.closure_facts("ISSUE-206", "intake", {"kind": "delivery"}, None, out_dir=out,
+                                         state={"run_id": "outer"}, user_choice_evidence={})
+            self.assertEqual(snap, self._snapshot(ws))
+            return facts
+        return received, out, evt, look
+
+    @unittest.skipUnless(HOST_READS_PUBLICLY, AWAITING_HOST)
+    def test_s01_the_real_host_read_knows_the_run_it_received(self) -> None:
+        """真实读口对刚受理的运行的回答：认得这次运行，还没有办完。"""
+        from ext_workspace import framework_under_test, link_framework, real_host_reads
+        with tempfile.TemporaryDirectory(prefix="s01-obs-real-") as td:
+            root = Path(td)
+            ws = root / "linked-ws"
+            link_framework(ws)
+            received, _out, _evt, look = self._received_goal(root, ws)
+            real_host_reads(ws)
+            shutil.copy2(framework_under_test() / "RELEASE-MANIFEST.json", ws / "framework")
+            actual = look({})
+            self.assertEqual((received["run_id"], False, False), tuple(actual[k] for k in ("maison_run_id", "target_closed", "engineering_completed")), actual)
 
 
     def test_s01_cases_zero_leak_and_phase_state_and_measure_run_31_events(self) -> None:
@@ -2055,10 +1986,10 @@ class S07NeutralObservationAndUserChoiceTests(unittest.TestCase):
                 ws, "ISSUE-206", {"closure": {"blueprint": {"status": "ok", "admitted": False}}}
             )["current_phase"])
             self.assertEqual("construction", phase_state.derive_phase_state(
-                ws, "ISSUE-206", {"closure": {"delivery_projection": {"kind": "initial_design_delivery", "stage": "construction", "status": "RUNNING", "complete": False}}}
+                ws, "ISSUE-206", {"closure": {"delivery_projection": {"request_file": "r.json", "next_action": "construction", "status": "RUNNING", "complete": False}}}
             )["current_phase"])
             self.assertEqual("construction", phase_state.derive_phase_state(
-                ws, "ISSUE-206", {"closure": {"delivery_projection": {"kind": "initial_design_delivery", "stage": "construction", "status": "COMPLETED", "complete": True, "next_action": "delivery_completed"}}}
+                ws, "ISSUE-206", {"closure": {"units": [{"change_unit_id": "cu-1", "activities": [{"role": "work"}]}]}}
             )["current_phase"])
 
             self.assertEqual("completed", phase_state.derive_phase_state(
@@ -2190,15 +2121,23 @@ class Batch2ObservationClockAndWaitingTests(unittest.TestCase):
             fake_att_sha = hashlib.sha256(b"fake").hexdigest()
             (sys_dir / "AR90001" / "attachments" / "extra.png").write_bytes(b"fake")
             (sys_dir / "AR90001" / "attachments" / "missing-local.svg").write_bytes(b"fake")
+            for name in ("named.md", "before.md", "stray.md"):
+                (sys_dir / "AR90001" / "attachments" / name).write_bytes(b"fake")
+            (root / "docs").mkdir()
+            for name in ("named.md", "forgotten.md"):
+                (root / "docs" / name).write_bytes(b"fake")
 
             fake_cli = root / "fake-cli.mjs"
             fake_cli.write_text(
                 "console.log(JSON.stringify({"
                 "pending: null,"
                 "last_confirmed: {"
-                "  kind: 'archive', completed_at: '2026-12-20T09:00:00Z',"
+                "  kind: 'archive',"
+                "  baseline_scope: { attachments: [{ remote_name: 'before.md', sha256: '1' }] },"
+                "  attachment_uses: ['named.md', 'forgotten.md'].map(n => ({ path: 'docs/' + n, uses: ['named'] })),"
                 "  items: {"
                 f"    'AR-design.md': {{ local_sha256: '{story_sha}', readback: {{ sha256: '{story_sha}' }} }},"
+                f"    'named.md': {{ local_path: 'docs/named.md', local_path_base: 'project_root', local_sha256: '{fake_att_sha}', readback: {{ sha256: '{fake_att_sha}' }} }},"
                 f"    'extra.png': {{ local_path: 'AR/attachments/extra.png', local_sha256: '{fake_att_sha}', readback: {{ sha256: '{fake_att_sha}' }} }},"
                 f"    'missing-local.svg': {{ local_path: 'AR/figures/publish/missing-local.svg', local_sha256: '{fake_att_sha}', readback: {{ sha256: '{fake_att_sha}' }} }}"
                 "  }"
@@ -2220,6 +2159,27 @@ class Batch2ObservationClockAndWaitingTests(unittest.TestCase):
             self.assertIn("extra.png", joined, errs)
             self.assertIn("缺少可读本地原件", joined, errs)
             self.assertIn("missing-local.svg", joined, errs)
+            # 点名件不算多传；点了名没传的、平台上多出来的各报一次；写之前就在的旧件不算这次的
+            self.assertNotIn("named.md", joined)
+            self.assertNotIn("before.md", joined)
+            self.assertEqual((1, 1), (joined.count("forgotten.md"), joined.count("stray.md")), errs)
+
+    def test_system_requirement_follows_the_case_not_the_number_format(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="sub-sys-") as td:
+            root = Path(td)
+            for feature in ("AR90001", "REQ-7"):
+                local = end_target.story_submitted(root, "doc/features", feature, root / "sys", case={"system": False})
+                system = end_target.story_submitted(root, "doc/features", feature, root / "sys", case={"system": True})
+                self.assertIn("是本地需求", "".join(local), feature)
+                self.assertNotIn("是本地需求", "".join(system), feature)
+                self.assertTrue(system, "没有任何原件，系统单不能算已送审")
+                cmd = ["story-cli.mjs", "init", "--feature", feature]
+                data = {"feature": feature, "source": f"doc/features/{feature}/inbox"}
+                for case, mode in ((True, "system"), (False, "local")):
+                    end_target._init_source(root, "doc/features", cmd, feature, {**data, "mode": mode}, {"system": case})
+                    with self.assertRaisesRegex(ValueError, "取件渠道"):
+                        end_target._init_source(root, "doc/features", cmd, feature,
+                                                {**data, "mode": "local" if case else "system"}, {"system": case})
 
     def test_delivery_observe_preserves_direct_request_pub_state_and_host_wait_diagnosis(self) -> None:
         with tempfile.TemporaryDirectory(prefix="obs-74-") as td:

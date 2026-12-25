@@ -4,11 +4,11 @@ import hashlib
 import re
 import subprocess
 import sys
-import shlex
 import tempfile
 import unittest
 from pathlib import Path
 
+from ext_workspace import managed_story, use_host_replies
 from test_knowledge_task import consumer, native
 from test_s03_story_and_svg import CLI, DRAFT, invoke
 
@@ -96,23 +96,25 @@ class ExistingFigures(unittest.TestCase):
                 selected=["--id",first["id"]]
                 paths=first["paths"]
                 files={ref:root/status["feature_dir"]/ref for ref in paths.values()}
-                mirror=files[paths["source"]]
-                art=files[paths["svg"]]
+                live=[files[paths["source"]],files[paths["svg"]]]
                 self.assertEqual(story,files[paths["story"]])
                 before=update("inputs","--request","只改善第一张图",data={"targets":list(files)})
                 self.assertEqual(hashlib.sha256(original).hexdigest(),before["before"][paths["story"]])
                 self.assertIsNone(before["before"][paths["source"]])
                 self.assertIsNone(before["before"][paths["svg"]])
-                cand_rel=before["candidate_path"]
+                cand_rel=before["candidates"]["AR/story.md"]
                 cand=home/cand_rel
+                mirror,art=(home/before["candidates"][paths[k]] for k in ("source","svg"))
                 cand_opt=["--candidate",cand_rel]
                 view("prepare","--id",*cand_opt,ok=False)
                 self.assertEqual(original,story.read_bytes())
                 prepared=view("prepare",*selected,*cand_opt)
-                self.assertEqual({cand_rel,paths["source"]},{item["rel"] for item in prepared["writes"]})
+                self.assertEqual({cand_rel,before["candidates"][paths["source"]]},{item["rel"] for item in prepared["writes"]})
                 self.assertEqual(original,story.read_bytes(),"更新轮次 view --candidate 不得提前覆写现场正文")
+                self.assertFalse(any(p.exists() for p in live))
                 self.assertEqual(fence.splitlines()[1:-1],mirror.read_text(encoding="utf8").splitlines())
                 again=view("status",*cand_opt)
+                self.assertEqual(before["candidates"],{ref:again["figures"][0]["paths"][k] for k,ref in paths.items()})
                 self.assertEqual(other["id"],again["figures"][1]["id"])
                 self.assertTrue(again["complete"])
                 self.assertEqual("no-svg",again["figures"][0]["state"])
@@ -120,15 +122,6 @@ class ExistingFigures(unittest.TestCase):
                 self.assertFalse((home/other["paths"]["source"]).exists())
                 art.parent.mkdir(parents=True,exist_ok=True)
                 art.write_text(bound_svg(mirror),encoding="utf8")
-                guide=(root/CLI).parents[2]/"reference/svg.md"
-                command=next(line for line in guide.read_text(encoding="utf8").splitlines() if line.startswith("python "))
-                for key,value in {"ext":Path(CLI).parents[6].as_posix(),"id":first["id"],
-                                  "feature_dir":status["feature_dir"],"paths.svg":paths["svg"]}.items():
-                    command=command.replace("<"+key+">",value)
-                args=shlex.split(command)
-                checked=subprocess.run([sys.executable,*args[1:]],cwd=root,capture_output=True,timeout=40)
-                self.assertEqual(0,checked.returncode,(command,checked.stdout,checked.stderr))
-                self.assertTrue(json.loads(checked.stdout)["ok"])
                 self.assertTrue(view("status",*cand_opt)["figures"][0]["display_ready"])
                 view("toggle",*selected,*cand_opt)
                 self.assertIn(art.name,cand.read_text(encoding="utf8"))
@@ -148,18 +141,17 @@ class ExistingFigures(unittest.TestCase):
                 view("svg",*selected,*cand_opt)
                 self.assertTrue(cand.read_bytes().endswith(tail))
                 self.assertIn(art.name,cand.read_text(encoding="utf8"))
-                # 未 apply 直接用现场摘要 close 不可取得正文归属；经 apply 合并后 close 并可逐字节撤回
-                unapplied=update("close",ok=False,data={ref:{"sha256":hashlib.sha256(p.read_bytes()).hexdigest()} for ref,p in files.items()})
-                self.assertEqual("open",unapplied["status"])
+                # 没合入不能关闭；合入时图源、成图和正文一起写并当场结案，之后能逐字节撤回
+                self.assertEqual("open",update("close",data={},ok=False)["status"])
+                self.assertFalse(any(p.exists() for p in live))
                 applied=update("apply")
-                self.assertTrue(applied["ok"] and applied["applied"],applied)
+                self.assertEqual((set(files),"closed"),(set(applied["applied_files"]),applied["status"]),applied)
                 self.assertTrue(story.read_bytes().endswith(tail))
                 self.assertIn(art.name,story.read_text(encoding="utf8"))
-                result=update("close",data={ref:{"sha256":hashlib.sha256(p.read_bytes()).hexdigest()} for ref,p in files.items()})
-                self.assertEqual("closed",result["status"])
                 self.assertEqual("restored",update("restore")["status"])
                 self.assertEqual(original,story.read_bytes())
-                self.assertFalse(mirror.exists() or art.exists())
+                self.assertFalse(any(p.exists() for p in live))
+                mirror,art=live
                 mirror.write_bytes(b"human work")
                 clash=view("status")
                 self.assertEqual("source-conflict",clash["figures"][0]["state"])
@@ -169,11 +161,65 @@ class ExistingFigures(unittest.TestCase):
                 view("prepare",*selected,ok=False)
                 self.assertFalse(art.exists())
 
+    def test_changing_a_live_figure_asks_who_owns_the_draft_first(self):
+        """看图入口改现稿，和 `update` 问同一个归属；不是本轮候选的路径不能当候选；候选里照常改，现稿不动。"""
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            consumer(root)
+            home = root / "doc/features/VIEW"
+            story = home / "AR/story.md"
+            story.parent.mkdir(parents=True)
+            story.write_text(DRAFT, encoding="utf8")
+            run = lambda *args, ok=True: invoke(root, *args, "--feature", "VIEW", ok=ok)
+            view = lambda mode, *args, ok=True: run("view", "--mode", mode, *args, ok=ok)
+            files = lambda: {p.relative_to(home).as_posix(): p.read_bytes() for p in home.rglob("*") if p.is_file()}
+            figure, = view("status")["figures"]
+            round_ = run("update", "--update-id", "one", "--action", "inputs", "--request", "改善图", "--data", json.dumps({"targets": list(figure["paths"].values())}))
+            cand = round_["candidates"]["AR/story.md"]
+            (home / "AR/story-src/updates/none/candidates").mkdir(parents=True)
+            (home / "AR/story-src/updates/none/candidates/story.md").write_text(DRAFT, encoding="utf8")
+            working = {"publication": {"complete": False}, "request": {"complete": False, "next_action": "resume_publication"}}
+            before = files()
+            for name, reason in (("在办", "owned_by_request"), ("查不清", "owner_unverified")):
+                with self.subTest(name):
+                    managed_story(root, "VIEW", story, **working)
+                    if name == "查不清":
+                        use_host_replies(root, requests={"status": "unavailable", "reason": "索引读不了", "recovery": "重跑查询"})
+                    for mode in ("prepare", "mermaid", "svg", "toggle"):
+                        out = view(mode, ok=False)
+                        self.assertEqual(reason, out.get("reason") or out["error"]["rule"], out)
+                    for fake in ("AR/story.md", "AR/story-src/updates/none/candidates/story.md", "AR/story-src/updates/../candidates/story.md", "AR/story-src/updates/one/candidates/../../../../story.md"):
+                        self.assertEqual("invalid_candidate", view("prepare", "--candidate", fake, ok=False)["error"]["rule"], fake)
+                    self.assertEqual(before, files())
+                    # 真候选照常准备，写的都在候选目录里
+                    wrote = view("prepare", "--candidate", cand)["writes"]
+                    self.assertEqual({cand, round_["candidates"][figure["paths"]["source"]]}, {w["rel"] for w in wrote})
+                    self.assertEqual(before, {k: v for k, v in files().items() if k in before and k != cand} | {cand: before[cand]})
+                    for rel in (w["rel"] for w in wrote):
+                        (home / rel).write_bytes(before[rel]) if rel in before else (home / rel).unlink()
+            # 办完了：签入的图照常在现稿上切换，没签入的位置不读也不写，指去开一轮
+            managed_story(root, "VIEW", story)
+            out = view("prepare", ok=False)
+            self.assertIn("targets", out["problems"][0])
+            self.assertEqual(before, files())
+            use_host_replies(root, requests=[], delivery=[])
+            view("prepare")
+            mirror = home / figure["paths"]["source"]
+            picture = home / figure["paths"]["svg"]
+            picture.parent.mkdir(parents=True, exist_ok=True)
+            picture.write_text(bound_svg(mirror), encoding="utf8")
+            row = lambda p: {"path": p.relative_to(root).as_posix(), "sha256": hashlib.sha256(p.read_bytes()).hexdigest()}
+            managed_story(root, "VIEW", story, publication={"resources": [row(picture)], "editor_sources": [{"resource": row(picture)["path"], "source": row(mirror)["path"]}]})
+            self.assertTrue(view("status")["figures"][0]["display_ready"])
+            self.assertTrue(view("svg")["changed"])
+            self.assertIn(picture.name, story.read_text(encoding="utf8"))
+            self.assertTrue(view("mermaid")["changed"])
+
     def test_s10_managed_write_paths_story_tool_and_rejection_boundaries(self):
         """S10：受管 6 写域与 story-local-tool 渲染/复制、应传集分离（publish+attachments vs local）及各类拒收边界。"""
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            consumer(root)
+            consumer(root, installed=True)
             feat = "FIG-S10"
             froot = root / "doc/features" / feat
             src_fig = froot / "AR/story-src/figures"
@@ -238,15 +284,19 @@ class ExistingFigures(unittest.TestCase):
 
             delivered = native(root, r"""
               const toolUrl = require('node:url').pathToFileURL(path.join(projectRoot, 'doc/extensions/devops/base/hooks/blueprint/story-tool.mjs'));
-              const figUrl = require('node:url').pathToFileURL(path.join(projectRoot, 'doc/extensions/devops/base/skills/story/scripts/core/figures.mjs'));
-              const artifacts = utils('story-publication-artifacts');
+              const checkUrl = require('node:url').pathToFileURL(path.join(projectRoot, 'doc/extensions/devops/base/skills/story/scripts/core/story-check.mjs'));
+              const artifacts = utils('publication-artifacts');
               const author = bundle.bindings.find(b => b.enabled && b.id === 'story-write-knowledge');
               (async () => {
                 const { default: tool } = await import(toolUrl);
-                const { validateDraftFigureSources } = await import(figUrl);
+                const { describeStory, readStoryInputs } = await import(checkUrl);
+                const relations = (storyPath, editorSources) => {
+                  const problems = describeStory({ storyPath, editorSources, ...readStoryInputs(projectRoot, { storyPath, outputRoot: `doc/features/${args[0]}` }) }).findings.map(f => f.problem);
+                  return { ok: !problems.length, problems };
+                };
                 const feat = args[0];
                 const outRoot = path.join(projectRoot, 'doc/features', feat);
-                const scope = artifacts.resolveStoryWriteScope(projectRoot, outRoot, author, 'design-publication-author', [author.absPath], [], [], []);
+                const scope = artifacts.resolvePublicationWriteScope(projectRoot, outRoot, author, 'design-publication-author', [author.absPath], [], [], []);
                 const allowed = scope.domains.map(d => ({ path: d.path, match: d.match }));
                 const common = { project_root: projectRoot, output_root: scope.outputRoot, allowed_writes: allowed };
 
@@ -277,28 +327,29 @@ class ExistingFigures(unittest.TestCase):
                   ],
                   view_paths: [`doc/features/${feat}/AR/story-src/views/flow-1.png`, `doc/features/${feat}/AR/story-src/views/flow-2.png`],
                 };
-                const draft = artifacts.collectStoryDraft(scope, 'basis-s10', ready, 'inv-1');
-                const archiveItems = artifacts.storyArchiveAttachments(draft);
-                const srcOk = validateDraftFigureSources(outRoot, storyBody, ready.editor_sources);
-                const badPngSrc = validateDraftFigureSources(outRoot, storyBody, [
+                const draft = artifacts.collectPublicationDraft(scope, 'basis-s10', ready, 'inv-1');
+                const archiveItems = draft.resources.filter(r => r.remote_name);
+                const srcOk = relations(scope.document, ready.editor_sources);
+                const badPngSrc = relations(scope.document, [
                   { resource: ready.resources[0], source: ready.view_paths[0] }
                 ]);
-                const badFrag = validateDraftFigureSources(outRoot, storyBody, [
+                const badFrag = relations(scope.document, [
                   { resource: ready.resources[0], source: `${scope.document}#no-such-block` }
                 ]);
 
-                // 缺编辑源必须被 collectStoryDraft 拒收
+                // 缺编辑源必须被 collectPublicationDraft 拒收
                 let missingEditorErr = null;
-                try { artifacts.collectStoryDraft(scope, 'basis-s10', { ...ready, editor_sources: ready.editor_sources.slice(0, 1) }); }
+                try { artifacts.collectPublicationDraft(scope, 'basis-s10', { ...ready, editor_sources: ready.editor_sources.slice(0, 1) }); }
                 catch (e) { missingEditorErr = e.message; }
 
-                // 重复远端名（publish/dup.png 与 attachments/dup.png）必须拒收
+                // 目录里多出来的同名旧件不进应传集；作者把两件同名的都列上才拒收
                 fs.writeFileSync(path.join(outRoot, 'AR/attachments/flow-1.svg'), '<svg/>', 'utf8');
+                const leftover = artifacts.collectPublicationDraft(scope, 'basis-s10', ready).resources.filter(r => r.remote_name).map(r => r.path);
                 let dupRemoteErr = null;
-                try { artifacts.collectStoryDraft(scope, 'basis-s10', ready); }
+                try { artifacts.collectPublicationDraft(scope, 'basis-s10', { ...ready, resources: [...ready.resources, `doc/features/${feat}/AR/attachments/flow-1.svg`] }); }
                 catch (e) { dupRemoteErr = e.message; }
 
-                console.log(JSON.stringify({ r1, r2, r3, r4, archiveItems, srcOk, badPngSrc, badFrag, missingEditorErr, dupRemoteErr }));
+                console.log(JSON.stringify({ leftover, r1, r2, r3, r4, archiveItems, srcOk, badPngSrc, badFrag, missingEditorErr, dupRemoteErr }));
               })();
             """, feat, DRAFT)
 
@@ -309,11 +360,12 @@ class ExistingFigures(unittest.TestCase):
             self.assertEqual(proto_bytes, (froot / "AR/attachments/proto.png").read_bytes())
             # 应传集只包含 publish/ 与 attachments/，不包含 local/
             remote_names = [item["remote_name"] for item in delivered["archiveItems"]]
-            self.assertEqual(["flow-1.svg", "flow-2.svg", "proto.png"], remote_names)
+            self.assertEqual({"flow-1.svg", "flow-2.svg", "proto.png"}, set(remote_names))
             self.assertTrue(delivered["srcOk"]["ok"], delivered["srcOk"])
-            self.assertFalse(delivered["badPngSrc"]["ok"])
-            self.assertFalse(delivered["badFrag"]["ok"])
+            self.assertIn("显示副本或 PNG 不得反充编辑源", str(delivered["badPngSrc"]["problems"]))
+            self.assertIn("内嵌编辑源片段不存在", str(delivered["badFrag"]["problems"]))
             self.assertIn("编辑源", delivered["missingEditorErr"] or "")
+            self.assertEqual({f"doc/features/{feat}/AR/{f}" for f in ("figures/publish/flow-1.svg", "figures/publish/flow-2.svg", "attachments/proto.png")}, set(delivered["leftover"]))
             self.assertIn("名称重复", delivered["dupRemoteErr"] or "")
 
     def test_rework_r04_r15_source_binding_stale_mirror_and_exact_cli_write(self):
@@ -406,23 +458,20 @@ class ExistingFigures(unittest.TestCase):
             invoke(root, "view", "--feature", feat, "--mode", "svg", "--id", fid2)
             self.assertIn(f"![用户办理流程](figures/publish/{fid2}.svg)", story.read_text(encoding="utf8"))
 
-            # 5) R15: 跨图片段（flow-a.svg 指到 #flow-b）须被 validateDraftFigureSources 拒绝
+            # 5) R15: 跨图片段（flow-a.svg 指到 #flow-b）须被拒绝
             cross_res = native(root, r"""
               const url = require('node:url').pathToFileURL(path.join(projectRoot,
-                'doc/extensions/devops/base/skills/story/scripts/core/figures.mjs'));
-              import(url).then(({ validateDraftFigureSources }) => {
-                const fr = path.join(projectRoot, 'doc/features', args[0]);
+                'doc/extensions/devops/base/skills/story/scripts/core/story-check.mjs'));
+              import(url).then(({ describeStory }) => {
                 const md = [
                   '<!-- story-figure:flow-a:begin -->', '```mermaid', 'flowchart LR', 'A-->B', '```', '<!-- story-figure:flow-a:end -->',
                   '<!-- story-figure:flow-b:begin -->', '```mermaid', 'flowchart LR', 'C-->D', '```', '<!-- story-figure:flow-b:end -->',
                 ].join('\n') + '\n';
-                fs.writeFileSync(path.join(fr, 'AR/story-src/figures/flow-a.mmd'), 'flowchart LR\nA-->B\n');
-                fs.writeFileSync(path.join(fr, 'AR/story-src/figures/flow-b.mmd'), 'flowchart LR\nC-->D\n');
-                const res = validateDraftFigureSources(fr, md, [{
-                  resource: `doc/features/${args[0]}/AR/figures/publish/flow-a.svg`,
-                  source: `doc/features/${args[0]}/AR/story.md#flow-b`,
-                }]);
-                console.log(JSON.stringify(res));
+                const storyPath = `doc/features/${args[0]}/AR/story.md`;
+                const problems = describeStory({ storyText: md, storyPath, editorSources: [{
+                  resource: `doc/features/${args[0]}/AR/figures/publish/flow-a.svg`, source: `${storyPath}#flow-b`,
+                }] }).findings.map(f => f.problem);
+                console.log(JSON.stringify({ ok: !problems.length, problems }));
               });
             """, feat)
             self.assertFalse(cross_res["ok"], cross_res)
@@ -466,10 +515,10 @@ class ExistingFigures(unittest.TestCase):
             self.assertFalse(out_svg.exists(), "前置校验失败时不得先落盘第一个 SVG")
 
     def test_s02_story_tool_paths_native_authorization_matrix(self):
-        """S02：通过真实 Maison storyToolPaths 对照裸路径、真数组、含未签 SR、字符串化数组与用户禁写文件。"""
+        """S02：通过真实 Maison extensionToolPaths 对照裸路径、真数组、含未签 SR、字符串化数组与用户禁写文件。"""
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            consumer(root)
+            consumer(root, installed=True)
             feat = "S02PATH"
             froot = root / "doc/features" / feat
             (froot / "AR/story-src/figures").mkdir(parents=True)
@@ -504,7 +553,7 @@ class ExistingFigures(unittest.TestCase):
                   ],
                   excluded: [readonlyOut],
                 },
-                storyTools: {
+                extensionTools: {
                   plugin_id: 'devops',
                   request_file: `doc/features/${feat}/request.json`,
                   output_root: `doc/features/${feat}`,
@@ -513,7 +562,7 @@ class ExistingFigures(unittest.TestCase):
                   bindings: [{ id: 'story-local-tool', ref: 'base/hooks/blueprint/story-tool.mjs' }],
                 },
               };
-              const call = (input, output) => scopeMod.storyToolPaths(rootReal, scope, authority, { binding_id: 'story-local-tool', input, output }) ?? null;
+              const call = (input, output) => scopeMod.extensionToolPaths(rootReal, scope, authority, { binding_id: 'story-local-tool', input, output }) ?? null;
               console.log(JSON.stringify({
                 bare: call(figSrc, pubOut),
                 realArray: call([figSrc], [pubOut]),

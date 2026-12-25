@@ -864,7 +864,7 @@ modes:
     reason: >
       2.0.10 S11 已退除 `story-doc.mjs` 中按章强制要求图/表的硬结构门禁，纯文本短稿不再因无图被脚本拒收。流程图是否被降级为箭头文字由独立审读者结合业务复杂度判断。
     observed_by: >
-      Maison 原生 `design-publication-verifier` 经 `story.review@1`（`base/skills/story/phases/story-review.md`）按读者目标与源材料核图义和表达形态；维护评审按 B3、B8 核实际发现与改稿。
+      Maison 原生 `design-publication-verifier` 经 `story-review` 绑定（`base/skills/story/phases/story-review.md`）按读者目标与源材料核图义和表达形态；维护评审按 B3、B8 核实际发现与改稿。
     scope_note: >
       AR90005 曾漏掉材料中的整条流程。合并、拆图与数量变化不单独判错，验收要能追到决定动作的条件和结果。
 
@@ -1164,7 +1164,7 @@ modes:
     reason: >
       2.0.10 S11 已退除 `chapterStructureProblems` 对验收章强制成表的硬门禁，结构脚本保留围栏外按边界匹配正式验收编号（不误命中子串），验收呈现形式与逐条可核性归还独立审读者。
     observed_by: >
-      Maison 原生 `design-publication-verifier` 经 `story.review@1`（`base/skills/story/phases/story-review.md`）从原始验收编号追到场景、主责和可观察结果，指明遗漏或歧义。
+      Maison 原生 `design-publication-verifier` 经 `story-review` 绑定（`base/skills/story/phases/story-review.md`）从原始验收编号追到场景、主责和可观察结果，指明遗漏或歧义。
     scope_note: >
       脚本只证符合当前验收表结构，不能证明每条条件可判或责任正确。
 

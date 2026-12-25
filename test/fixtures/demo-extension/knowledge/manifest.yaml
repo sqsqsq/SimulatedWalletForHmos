@@ -1,0 +1,8 @@
+entries:
+  - {path: constraints/resource-limits.md, enabled: true}
+  - {path: facts/component-profile.md, enabled: true}
+  - {path: facts/engineering-capabilities.md, enabled: true}
+  - {path: facts/event-tracking.md, enabled: true}
+adapted_for: "3.0.0.1-rc.1"
+reviewed_knowledge_digest: "sha256:a3a77eb7f478fdbb"
+reviewed_enterprise_digest: "sha256:e1282eab1b63f024"

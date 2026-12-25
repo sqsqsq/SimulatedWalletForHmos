@@ -1,0 +1,382 @@
+{
+ "sampled": {
+  "note": "字段和取值取自 Maison 开发仓这次提交的下列文件，不是正式候选。摘要一变先逐字段重核形状，再信用例结果",
+  "commit": "b2d32dea9350f6cb27d8f9c8b31298858ee04510",
+  "files": {
+   "docs/evolution/extension-protocol-v1.md": "88b82c6ec0c672741410522f8c96a0c4424615e2ad06453c2c8b923524626384",
+   "harness/scripts/utils/extension-read.ts": "39ae5f8f8b034e9e20fd335e673493299ed8e9809a16cbf9aa5cb743ed0a2f66",
+   "harness/extension-read.cjs": "ee0f42afb20c6bb4b58ee5414cc0e37dc2eaa7629bd686604a7d0f72d0682e60",
+   "harness/scripts/utils/publication-archive.ts": "1ca81091e202974e8748b0f110de3f56d990fd5b73ca5ee23f193a3b07b7c6f5",
+   "harness/scripts/utils/design-source-acquisition.ts": "ba5b665cf009f5adfb33857e8fe170c50a9662bfef8de873e4ab897496b4baad"
+  }
+ },
+ "notation": {
+  "string": "字符串",
+  "string?": "字符串或 null",
+  "boolean": "布尔",
+  "boolean?": "布尔或 null",
+  "number": "数字",
+  "number?": "数字或 null",
+  "any": "不核内部",
+  "a|b": "只能是列出的值，末尾带 ? 时可以是 null",
+  "{nullable: x}": "x 或 null",
+  "[x]": "x 的列表",
+  "字段名以 ? 结尾": "可以没有"
+ },
+ "kinds": {
+  "extension": {
+   "extensionRoot": "string?",
+   "manifest": "any",
+   "installations": "any",
+   "rows": "any",
+   "findings": "any",
+   "manifestErrors": "any"
+  },
+  "feature": {
+   "feature": "string",
+   "kind": "feature|cu",
+   "dir": "string",
+   "blueprint_id": "string?",
+   "change_unit_id": "string?",
+   "design_refs": "any",
+   "blueprint_ref": "any"
+  },
+  "blueprint": {
+   "canonical_path": "string",
+   "blueprint": "any",
+   "blueprint_ref": "any",
+   "admitted": "boolean",
+   "issues": "any",
+   "projection": {
+    "status": "missing|stale|valid",
+    "path": "string",
+    "sha256": "string?",
+    "issues": "any"
+   },
+   "units": [
+    {
+     "id": "string",
+     "feature": "string",
+     "design_refs": "any"
+    }
+   ],
+   "sources": [
+    {
+     "item_id": "string",
+     "path": "string",
+     "sha256": "string?",
+     "issue?": "string",
+     "kind": "any",
+     "provenance": "any",
+     "where": "string"
+    }
+   ],
+   "support": [
+    {
+     "path": "string",
+     "where": "string",
+     "provenance": "any",
+     "design": "boolean",
+     "sha256": "string?",
+     "issue?": "string"
+    }
+   ],
+   "conflicts": [
+    {
+     "path": "string",
+     "where": "string",
+     "provenance": "any",
+     "design": "boolean",
+     "sha256": "string?",
+     "issue?": "string"
+    }
+   ]
+  },
+  "requests": {
+   "items": [
+    {
+     "request_file": "string",
+     "subject_id": "string",
+     "locator": "string?",
+     "design_target": "string?",
+     "origin_feature": "string?",
+     "origin_request": "string?",
+     "target_matches": "boolean",
+     "output_root": "string?",
+     "plugin_id": "string?",
+     "recorded_document_sha256": "string?",
+     "match_reason": "string",
+     "pending_operation_id": "string?",
+     "pending_unknown_reason": "string?"
+    }
+   ]
+  },
+  "delivery": {
+   "request_file": "string",
+   "subject_id": "string",
+   "locator": "string?",
+   "design_target": "string?",
+   "origin_feature": "string?",
+   "origin_request": "string?",
+   "target_matches": "boolean",
+   "output_root": "string?",
+   "plugin_id": "string?",
+   "recorded_document_sha256": "string?",
+   "match_reason": "string",
+   "pending_operation_id": "string?",
+   "pending_unknown_reason": "string?",
+   "origin": {
+    "session_ref": "string?",
+    "user_id": "string?",
+    "source_only": "boolean"
+   },
+   "origin_gap": "string?",
+   "created_at": "string?",
+   "verification_only": "boolean",
+   "owner_run": {
+    "nullable": {
+     "feature": "string",
+     "run_id": "string"
+    }
+   },
+   "targets": [
+    "string"
+   ],
+   "policy": "any",
+   "design_intent": "any",
+   "external_source": {
+    "nullable": {
+     "plugin_id": "string",
+     "locator": "string",
+     "materialization?": "any",
+     "remote_baseline?": "any",
+     "material_sources": "any",
+     "publication_sources": [
+      {
+       "path": "string",
+       "sha256": "string"
+      }
+     ],
+     "missing_materials": "any"
+    }
+   },
+   "source_refs": "any",
+   "material_sources": "any",
+   "current_scope_items": "any",
+   "formal_requirement_items": "any",
+   "compact_bound": "boolean",
+   "basis": {
+    "nullable": {
+     "kind": "trivial|compact|full|sources",
+     "sha256": "string",
+     "design?": "any",
+     "acceptance_ids?": "any"
+    }
+   },
+   "publication": {
+    "plugin_id": "string?",
+    "mode": "none|local|archive",
+    "required": "boolean?",
+    "bindings_ready": "boolean",
+    "preview_only": "boolean",
+    "local_current": "boolean",
+    "complete": "boolean",
+    "reason?": "string",
+    "review": {
+     "required": "boolean?",
+     "verdict": "ready|needs_owner|waiting?",
+     "current": "boolean",
+     "reason?": "string"
+    },
+    "document": {
+     "nullable": {
+      "path": "string",
+      "sha256": "string"
+     }
+    },
+    "resources": [
+     {
+      "path": "string",
+      "sha256": "string"
+     }
+    ],
+    "editor_sources": "any",
+    "view_paths": [
+     {
+      "path": "string",
+      "sha256": "string"
+     }
+    ],
+    "attachments": [
+     "any"
+    ],
+    "attachment_uses": [
+     "any"
+    ],
+    "expected_references": {
+     "nullable": [
+      "any"
+     ]
+    },
+    "requires_reference_evidence": "boolean?",
+    "archive_pending": "boolean",
+    "operation_id": "string?",
+    "baseline": "any",
+    "receipt": "string?",
+    "remote_version": "any"
+   },
+   "request": {
+    "complete": "boolean?",
+    "target": "source|publication|verification|design|delivery",
+    "next_action": "string?",
+    "reason?": "string",
+    "owner?": "string",
+    "unlock_condition?": "string"
+   }
+  },
+  "activities": {
+   "feature": "string?",
+   "run_id": "string?",
+   "request_file": "string?",
+   "owner_run": {
+    "nullable": {
+     "feature": "string",
+     "run_id": "string"
+    }
+   },
+   "status": "string",
+   "complete": "boolean?",
+   "verification_only": "boolean",
+   "created_at": "string?",
+   "first_start_ms": "number?",
+   "first_event_at": "string?",
+   "actor": {
+    "agent": "string?",
+    "model": "string?"
+   },
+   "candidate_inputs": [
+    "string"
+   ],
+   "child_read_error": "string?",
+   "activities": [
+    {
+     "feature": "string?",
+     "run_id": "string?",
+     "invoke_id": "string?",
+     "role": "design|design_review|work|verify|publication_author|publication_receipt|publication_review|tool",
+     "operation?": "string",
+     "subject_ref": "string",
+     "started_at": "string?",
+     "ended_at": "string?",
+     "actor": {
+      "agent": "string?",
+      "model": "string?"
+     },
+     "framework_version": "string?",
+     "plugin_version": "string?",
+     "timing_gap?": "string"
+    }
+   ],
+   "parent_intervals": [
+    {
+     "run_id": "string",
+     "start_ms": "number",
+     "end_ms": "number"
+    }
+   ],
+   "report": {
+    "nullable": {
+     "path": "string",
+     "sha256": "string",
+     "producer": "compile|check",
+     "completed_at": "string?",
+     "changed_files": [
+      {
+       "path": "string",
+       "sha256": "string?"
+      }
+     ]
+    }
+   }
+  },
+  "interaction": {
+   "basis": "operation|origin|reply|statement",
+   "subject_ref": "string",
+   "origin_ref?": "string",
+   "operation_ref?": "string",
+   "question_ref?": "string",
+   "reply_ref?": "string",
+   "message_ref?": "string",
+   "question_excerpt?": "string",
+   "order?": "string",
+   "excerpt?": "string",
+   "subject_named?": "boolean"
+  }
+ },
+ "action_input": {
+  "component-design.before_source_binding": {
+   "project_root": "string",
+   "plugin_id": "string",
+   "locator": "string",
+   "request_ref": "string",
+   "blueprint_id": "string",
+   "component_id": "string",
+   "material_dir": "string",
+   "origin": {
+    "session_ref": "string?",
+    "user_id": "string?",
+    "source_only": "boolean"
+   },
+   "interaction": "any",
+   "selection_sha256": "string?"
+  },
+  "external_write": {
+   "locator": "string",
+   "subject_id": "string",
+   "request_file": "string",
+   "basis": {
+    "kind": "trivial|compact|full|sources",
+    "sha256": "string",
+    "design?": "any",
+    "acceptance_ids?": "any"
+   },
+   "document": {
+    "path": "string",
+    "sha256": "string"
+   },
+   "attachments": [
+    {
+     "path": "string",
+     "remote_name": "string",
+     "sha256": "string"
+    }
+   ],
+   "baseline": "any",
+   "project_root": "string",
+   "output_root": "string",
+   "operation_id": "string",
+   "receipt_path": "string",
+   "recover_only": "boolean",
+   "attachment_uses": [
+    "any"
+   ],
+   "expected_references": {
+    "nullable": [
+     "any"
+    ]
+   },
+   "requires_reference_evidence": "boolean",
+   "overwrite_confirmation": {
+    "nullable": {
+     "revision": "string",
+     "sha256": "string",
+     "user_ref": "string"
+    }
+   },
+   "resume_paths?": [
+    "string"
+   ],
+   "resume_baseline?": "any"
+  }
+ }
+}

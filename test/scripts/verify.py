@@ -130,16 +130,30 @@ def affected_steps(targets: list[str], keyword: str | None,
     return [pytest_step("affected", resolved, extra, workers=eff_workers)]
 
 
+def _registered(node: str) -> str:
+    """登记的节点必须真实存在：改名没同步时停下，不让排除或专项装配静默落空。"""
+    file, *names = node.split("::")
+    source = TESTS.parents[1] / file
+    body = ast.parse(source.read_text(encoding="utf-8")).body if source.is_file() else []
+    for name in names:
+        found = next((n for n in body if getattr(n, "name", None) == name), None)
+        if found is None:
+            raise SystemExit(f"[verify] 登记的测试节点不存在：{node}（找不到 {name}）")
+        body = found.body
+    return node
+
+
 def full_steps(workers: int | None = None, *, complete: bool = False) -> list[tuple[str, list[str]]]:
     """完整组合（handback、升级到 full）取除独立装配外的全部主套件；日常 full 再排除两条重型链。"""
     extra = ["--durations", "10"]
-    for node in (SECOND_REBUILD, *(() if complete else HEAVY_CHAINS)):
+    heavy = [_registered(node) for node in HEAVY_CHAINS]
+    for node in (_registered(SECOND_REBUILD), *(() if complete else heavy)):
         extra += ["--deselect", node]
     return [pytest_step("full", [str(TESTS)], extra, workers)]
 
 
 def assembly_steps() -> list[tuple[str, list[str]]]:
-    return [pytest_step("assembly", [SECOND_REBUILD], ["--durations", "10"])]
+    return [pytest_step("assembly", [_registered(SECOND_REBUILD)], ["--durations", "10"])]
 
 
 def failure_mode_steps(template: str, jobs: int | None = None) -> list[tuple[str, list[str]]]:
@@ -471,7 +485,7 @@ class Shared:
             return self.template
 
     def installed_package(self) -> None:
-        """按原合同（demo 的配置）正式安装开发源的包，worker 只读它。"""
+        """按原合同（demo 的配置）正式安装开发源组出的完整包，worker 只读它。"""
         import tempfile  # noqa: PLC0415
         sys.path.insert(0, str(HERE))
         import publish_to_demo  # noqa: PLC0415
@@ -480,7 +494,8 @@ class Shared:
         root = Path(tempfile.mkdtemp(prefix="story-installed-")) / "package"
         self.cleanup.append(root.parent)
         link_framework(root)
-        result = publish_to_demo.install_extension(REPO / "extensions", root)
+        packed = publish_to_demo.pack_release(REPO / "extensions", root.parent / "packed", REPO / "test/fixtures/demo-extension")
+        result = publish_to_demo.install_extension(Path(packed["package"]), root)
         manifest_errors = ((result.install_receipt or {}).get("inspection") or {}).get("manifestErrors") or []
         if result.status != "installed" or manifest_errors:
             raise RuntimeError(f"开发源装不进共享安装包：{result.status} {result.problems or manifest_errors or result.failed}")
@@ -902,6 +917,7 @@ def run(name: str, argv: list[str], log_dir: Path) -> tuple[str, bool, str]:
     failed_nodes: list[str] = []
     skipped_nodes: list[str] = []
     deselected_nodes: list[str] = []
+    hosts: dict[str, int] = {}
     all_cls: list[dict] = []
     if timing_file and timing_file.is_file():
         try:
@@ -923,6 +939,7 @@ def run(name: str, argv: list[str], log_dir: Path) -> tuple[str, bool, str]:
             failed_nodes = list(tdata.get("failed_nodes") or [])
             skipped_nodes = list(tdata.get("skipped_nodes") or [])
             deselected_nodes = list(tdata.get("deselected_nodes") or [])
+            hosts = dict(tdata.get("hosts") or {})
         except (OSError, ValueError, AttributeError, TypeError):
             pass
 
@@ -946,9 +963,13 @@ def run(name: str, argv: list[str], log_dir: Path) -> tuple[str, bool, str]:
         "failed_nodes": failed_nodes,
         "skipped_nodes": skipped_nodes,
         "deselected_nodes": deselected_nodes,
+        "hosts": hosts,
         "peak_rss_mb": peak_mb if peak_mb is not None else "unknown",
         "summary_line": line,
     }
+    if hosts:
+        with _PRINT:
+            print(f"  [宿主回件] {name} {_host_note(hosts)}", flush=True)
     if track_cost:
         cost = rec["parallelism"] = _parallelism(worker_intervals, all_cls, history, scope_order)
         with _PRINT:
@@ -978,8 +999,8 @@ def run(name: str, argv: list[str], log_dir: Path) -> tuple[str, bool, str]:
 def _affected_lanes_from_plan(plan: dict, keyword: str | None, workers: int = FULL_WORKERS,
                               *, manual_workers: int | None = None) -> list[list]:
     """根据影响面计划（自动或手选）构造实际要跑的通道。"""
-    template_steps = named("failure-modes", lambda d: failure_mode_steps(SHARED.assembly(d)))
-    handback_failure = named("failure-modes", lambda d: failure_mode_steps(SHARED.assembly(d), FAILURE_JOBS))
+    template_steps = named("failure-modes", lambda d: failure_mode_steps(checked_root(d)))
+    handback_failure = named("failure-modes", lambda d: failure_mode_steps(checked_root(d), FAILURE_JOBS))
 
     if plan.get("docs_only") or plan.get("no_changes"):
         return []
@@ -1406,8 +1427,8 @@ def scenario(args: argparse.Namespace) -> list[list]:
 
     每组拿日志目录、返回步骤列表，轮到它才求值：失效形态的模板在它那条通道开跑时才建。
     """
-    template_steps = named("failure-modes", lambda d: failure_mode_steps(SHARED.assembly(d)))
-    handback_failure = named("failure-modes", lambda d: failure_mode_steps(SHARED.assembly(d), FAILURE_JOBS))
+    template_steps = named("failure-modes", lambda d: failure_mode_steps(checked_root(d)))
+    handback_failure = named("failure-modes", lambda d: failure_mode_steps(checked_root(d), FAILURE_JOBS))
     explicit_workers = getattr(args, "workers", None)
     workers = explicit_workers or FULL_WORKERS
     if args.scenario == "affected":
@@ -1440,10 +1461,27 @@ def _needs_shared(args_or_scenario) -> bool:
     return False
 
 
+def awaiting_host():
+    """被测 Framework 还装不进这版插件时，返回直接摆好同一份完整包的临时工程；装得进时为 None。"""
+    sys.path[:0] = [p for p in (str(TESTS), str(HERE)) if p not in sys.path]
+    import ext_workspace  # noqa: PLC0415
+    if ext_workspace.HOST_READS_PUBLICLY:
+        return None
+    print(f"[verify] {ext_workspace.AWAITING_HOST}。安装与装配不在这次证据里", flush=True)
+    return str(ext_workspace.DEV_EXT_ROOT.parents[1])
+
+
+def checked_root(log_dir: Path) -> str:
+    """失效形态查哪一份工程：正式装配的模板；还装不了时查直接摆好的完整包，只核包内容，不证明装配。"""
+    return awaiting_host() or SHARED.assembly(log_dir)
+
+
 def prepare_shared(scenario_or_args, log_dir: Path) -> None:
     """通道开跑之前由父进程准备共享前态（在总计时之内）：full 与 handback 都装一次模板与安装包——
     单独跑的全量与交回里的全量拿到同一种前态，两轮能逐条对照。"""
     if _needs_shared(scenario_or_args):
+        if scenario_or_args != "handback" and awaiting_host():
+            return      # 依赖安装的用例各自按“等待候选”跳过，其余照跑；正式交回不走这条
         SHARED.assembly(log_dir)
         SHARED.installed_package()
 
@@ -1844,6 +1882,8 @@ def compare_runs(dir_a: str, dir_b: str, coverage_map: dict[str, list[str]] | No
             "delta_percent": pct,
             "a_count": cnt_a,
             "b_count": cnt_b,
+            "a_hosts": (sa or {}).get("hosts") or {},
+            "b_hosts": (sb or {}).get("hosts") or {},
             "a_peak_rss_mb": sa.get("peak_rss_mb") if sa else "unknown",
             "b_peak_rss_mb": sb.get("peak_rss_mb") if sb else "unknown",
         })
@@ -1887,6 +1927,11 @@ def compare_runs(dir_a: str, dir_b: str, coverage_map: dict[str, list[str]] | No
     }
 
 
+def _host_note(hosts: dict) -> str:
+    """靠固定回件通过的用例单独计数：它们只证明消费代码，不证明接入了真实宿主。"""
+    return f"靠固定回件通过 {hosts.get('fixture', 0)} 条，不算真实接入"
+
+
 def format_report(diff: dict) -> str:
     a, b = diff["a"], diff["b"]
     lines = [
@@ -1901,6 +1946,7 @@ def format_report(diff: dict) -> str:
             f"  - {s['name']}: {s['a_wall_seconds']}s ({s['a_status']}, n={s['a_count']}) → "
             f"{s['b_wall_seconds']}s ({s['b_status']}, n={s['b_count']}), 差 {s['delta_seconds']}s ({s['delta_percent']}%)"
         )
+        lines += [f"    {side}：{_host_note(s[key])}" for side, key in (("A", "a_hosts"), ("B", "b_hosts")) if s[key]]
     if diff["slowest_setup"]["a"] or diff["slowest_setup"]["b"]:
         lines.append("最慢准备（setup）：")
         for label in ("a", "b"):

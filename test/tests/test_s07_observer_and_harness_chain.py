@@ -1128,178 +1128,118 @@ class S01ObserverBriefAndAttributionTests(unittest.TestCase):
             self.assertEqual(prep_co["coexisting_blockers"], rec_co["stall_blockers"])
             self.assertEqual(prep_co["coexisting_blockers"], prep_co["stall"].get("coexisting_blockers"))
 
-    def test_rework_r07_observer_direct_trivial_policy_required_and_review_verified_boundary(self):
+    def test_observer_repeats_only_what_the_host_answered_and_freezes_the_replies(self):
+        """观察只问宿主公开读口：没有命令记录也找得到原请求，私有状态文件不影响结论，回件原样留给统计；读口缺失一律未知。"""
         import end_target
         from test_knowledge_task import consumer
         from test_s03_story_and_svg import DRAFT
-        from ext_workspace import git_init_excluding_framework
+        from ext_workspace import as_candidate, git_init_excluding_framework, host_data, host_reply, managed_story, use_host_replies, without_host_reads
 
+        fid, reviewed = "AR-R07-OBS", {"review": {"required": True, "verdict": "ready", "current": True}}
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "proj"
             consumer(root)
             git_init_excluding_framework(root)
-            harness = root / "framework" / "harness"
-            ts_reg = str(harness / "node_modules" / "ts-node" / "register" / "transpile-only")
-            en = subprocess.run(
-                ["node", "-r", ts_reg, str(harness / "scripts" / "extension.ts"),
-                 "enable", "--project-root", str(root), "--ability", "devops", "--binding", "story-policy"],
-                cwd=str(harness), capture_output=True, text=True, encoding="utf8", timeout=60,
-            )
-            self.assertEqual(0, en.returncode, en.stdout + en.stderr)
-            home = Path(tmp) / "host"
-            session = home / "projects" / "offline.jsonl"
-            session.parent.mkdir(parents=True)
-            session.write_text(
-                json.dumps({
-                    "type": "user", "uuid": "u_r07", "sessionId": "offline", "cwd": str(root),
-                    "timestamp": "2026-12-01T12:00:00Z",
-                    "message": {"role": "user", "content": "按特别简单流程处理 AR-R07-OBS，只需调整按钮文字"},
-                }, ensure_ascii=False) + "\n",
-                encoding="utf8",
-            )
-            env = {**os.environ, "CLAUDE_CONFIG_DIR": str(home)}
-            # 原话未写 local/archive（publication=unspecified），但 story-policy 对 AR 前缀要求成文且无蓝图
-            script = r"""
-              const auto = utils('automatic-request');
-              const pub = utils('design-publication');
-              const wb = utils('phase-write-boundary');
-              const cfg = JSON.parse(args[0]);
-              (async () => {
-                const prep = await auto.prepareDesignRequestWithSource({
-                  projectRoot, frameworkRoot, blueprintId: 'AR-R07-OBS',
-                  sessionRef: cfg.session + '#u_r07', fixedScale: 'trivial',
-                  designIntent: { user_id: 'u_r07', publication: 'unspecified' },
-                });
-                const rf = path.relative(projectRoot, prep.requestFile).split(path.sep).join('/');
-                const rt = path.join(projectRoot, 'doc', 'reports', 'rt-r07');
-                const makeInv = (role, output, guard) => {
-                  const id = `${role}-1`;
-                  const rdir = path.join(rt, 'phases', role, id); fs.mkdirSync(rdir, { recursive: true });
-                  const rep = path.join(rdir, 'report.md'); fs.writeFileSync(rep, output, 'utf8');
-                  return {
-                    ok: true, started: true, output, invokeId: id, providerSessionId: `sess-${role}`,
-                    reportRef: path.relative(projectRoot, rep).split(path.sep).join('/'),
-                    preSnapshot: guard.pre, postSnapshot: wb.capturePhaseInvocationSnapshot(guard.resolution, guard.options),
-                  };
-                };
-                let docRelObs = null;
-                const author = async (_i, guard) => {
-                  docRelObs = guard.storyScope.document;
-                  const storyFile = path.resolve(projectRoot, docRelObs);
-                  fs.mkdirSync(path.dirname(storyFile), { recursive: true });
-                  fs.writeFileSync(storyFile, cfg.draft, 'utf8');
-                  return makeInv('design-publication-author', JSON.stringify({ status: 'ready', document: docRelObs, resources: [], editor_sources: [], view_paths: [] }), guard);
-                };
-                const verifier = async (_i, guard) => makeInv('design-publication-verifier', JSON.stringify({
-                  status: 'ready', findings: [],
-                  observations: [{ subject: docRelObs + '#mermaid-1', basis: 'source', evidence: [docRelObs + '#mermaid-1'], finding: '核对内联 Mermaid 流程源与正文一致；无显示要求，未实看渲染画面。' }],
-                }), guard);
-                const res = await pub.deliverDesignPublication({ projectRoot, frameworkRoot, blueprintId: 'AR-R07-OBS', requestFile: rf }, 'direct', author, rt, verifier);
-                console.log(JSON.stringify({ res, rf }));
-              })();
-            """
-            run_js = subprocess.run(
-                ["node", "-r", "ts-node/register/transpile-only", "-e",
-                 "const [projectRoot, ...args] = process.argv.slice(1);"
-                 "const frameworkRoot = projectRoot + '/framework';"
-                 "const fs = require('node:fs'), path = require('node:path');"
-                 "const utils = name => require('./scripts/utils/' + name + '.ts');\n" + script,
-                 str(root), json.dumps({"session": str(session), "draft": DRAFT})],
-                cwd=str(harness), env=env, capture_output=True, text=True, encoding="utf8", timeout=80,
-            )
-            self.assertEqual(0, run_js.returncode, run_js.stdout + run_js.stderr)
-            info = json.loads(run_js.stdout.strip().splitlines()[-1])
-            self.assertEqual("local", info["res"]["status"], info)
+            story = root / "doc/features" / fid / "AR/story.md"
+            story.parent.mkdir(parents=True)
+            story.write_text(DRAFT, encoding="utf8")
+            calls = [{"feature": fid, "run_id": None, "invoke_id": key, "role": role, "subject_ref": "a" * 64, "started_at": None, "ended_at": None,
+                      "actor": {"agent": None, "model": None}, "framework_version": None, "plugin_version": None}
+                     for key, role in (("author-1", "publication_author"), ("reader-1", "publication_review"))]
 
-            # 1) observe_target.mjs 在无蓝图且原话无 local/archive 字面时仍须解析直接请求与出版态（走独立 publication_requests 参数）
-            with mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(home)}):
-                obs = end_target.observe_native(
-                    root, "", (), feature="AR-R07-OBS", publication_requests=(info["rf"],), story_initiated=True,
-                )
-            self.assertTrue(obs["framework_verified"], obs)
-            sp = obs.get("story_publication") or {}
-            self.assertEqual("local_reviewed", sp.get("state"), sp)
-            self.assertTrue(sp.get("complete") and sp.get("review_required") and sp.get("review_verified"), sp)
-            self.assertTrue(sp.get("authoritative_completion"), sp)
-            self.assertEqual(2, len(sp.get("accepted_invocations") or []), sp)
-            self.assertEqual(info["rf"], sp.get("request_file"), sp)
+            def answer(*, adopted=calls, **over):
+                data = managed_story(root, fid, story, **{"basis": {"kind": "trivial", "sha256": "b" * 64}, "request": {"complete": None}, **over})
+                use_host_replies(root, activities=[{"when": {"request_file": data["request_file"]}, "reply": host_reply(
+                    "activities", feature=fid, request_file=data["request_file"], activities=adopted)}])
+                return data
 
-            # 1b) S08 端到端闭环：真实 S05 受控交付的 observe_target 权威接收投影 -> measure_run 与最终报告一致；
-            #     撤走权威接收投影后仅有 ready 不得判 known/2
-            import measure_run
-            real_run_dir = Path(tmp) / "real-s08-run"
-            pres_dir = real_run_dir / "native-requests" / "r-obs"
-            pres_dir.mkdir(parents=True)
-            req_abs = root / info["rf"]
-            req_copied = json.loads(req_abs.read_text(encoding="utf8"))
-            req_copied["request_file"] = info["rf"]
-            (pres_dir / "request.json").write_text(json.dumps(req_copied, ensure_ascii=False), encoding="utf8")
-            shutil.copy2(req_abs.parent / "publication.json", pres_dir / "publication.json")
-            # 无 state.json 权威接收投影：仅凭 publication.json 的 ready 不得判 known 或 accepted_final=2
-            n_bare = measure_run.native_delegations({"present": False, "read": [], "problems": []}, run_dir=real_run_dir)["delegations"]["native_invocations"]
-            self.assertEqual("partial", n_bare["status"], n_bare)
-            self.assertIsNone(n_bare["accepted_final"], n_bare)
-            # 写入真实 observe_target 产出的 story_publication 权威接收投影 -> known 且 accepted_final=2
-            (real_run_dir / "state.json").write_text(json.dumps({"closure": {"publish_state": sp}}, ensure_ascii=False), encoding="utf8")
-            n_auth = measure_run.native_delegations({"present": False, "read": [], "problems": []}, run_dir=real_run_dir)["delegations"]["native_invocations"]
-            self.assertEqual("known", n_auth["status"], n_auth)
-            self.assertEqual(2, n_auth["accepted_final"], n_auth)
-            self.assertEqual({x["invoke_id"] for x in sp["accepted_invocations"]},
-                             {x["invoke_id"] for x in n_auth["items"] if x["accepted_final"] is True})
+            def snapshot():
+                return {k: v for k, v in _tree_snapshot(root).items() if not k.startswith("framework")}
 
-            # 2) story_delivery 用同一 --request-file 检查同一输出根下的正文，且不把缺失宿主原件当成已审
+            def look(**kw):
+                before = snapshot()
+                with mock.patch.dict(os.environ, as_candidate(root)):
+                    seen = end_target.observe_native(root, "", (), feature=fid, **kw)
+                self.assertEqual(before, snapshot(), "观察写了盘")
+                return seen
+
+            # 1) 没有任何命令记录，仍按需求找到原请求；几项结论逐项照回件说
+            request = answer(publication=reviewed)["request_file"]
+            seen = look()
+            sp = seen["story_publication"]
+            self.assertTrue(seen["framework_verified"], seen)
+            self.assertEqual([], seen["problems"])
+            self.assertEqual((request, "local_reviewed", True, True, True),
+                             (sp["request_file"], sp["state"], sp["complete"], sp["review_required"], sp["review_verified"]))
+            self.assertEqual(["requests", "delivery", "activities"], [r["query"]["kind"] for r in seen["host_replies"]])
+            for row in seen["host_replies"]:
+                self.assertTrue(row["asked_at"] and row["reply"]["status"] == "ok")
+                self.assertRegex(row["sha256"], "^[0-9a-f]{64}$")
+
+            # 2) 工程里的私有状态文件写成什么都不影响结论
+            home = (root / request).parent
+            for text in ('{"delivery":{"status":"archived"},"review":{"verdict":{"status":"ready"}}}', None):
+                (home / "publication.json").unlink(missing_ok=True) if text is None else (home / "publication.json").write_text(text, encoding="utf8")
+                self.assertEqual(sp, look()["story_publication"])
+
+            # 3) 冻结的回件是统计的唯一依据：有回件才说采信了哪几次，没有就是未证
+            sessions = {"present": False, "read": [], "problems": []}
+            run = Path(tmp) / "run"
+            run.mkdir()
+            events = [{"type": "agent_invoke_start", "request_file": request, "role": "design-publication-author", "invoke_id": "author-1"}]
+            bare = measure_run.native_delegations(sessions, run_dir=run, events=events)["delegations"]["native_invocations"]
+            self.assertEqual(("partial", None), (bare["status"], bare["accepted_final"]), bare)
+            (run / "host-replies.json").write_text(json.dumps(seen["host_replies"], ensure_ascii=False), encoding="utf8")
+            known = measure_run.native_delegations(sessions, run_dir=run, events=events)["delegations"]["native_invocations"]
+            self.assertEqual(("known", 2), (known["status"], known["accepted_final"]), known)
+
+            # 4) 只有初稿：不得出现已完成、已审或已采信
+            answer(adopted=[], publication={"local_current": False, "complete": False, "preview_only": True, "review": {"required": True}})
+            draft_only = look()
+            self.assertEqual(("pending", False, False), tuple(draft_only["story_publication"][k] for k in ("state", "complete", "review_verified")))
+            (run / "host-replies.json").write_text(json.dumps(draft_only["host_replies"], ensure_ascii=False), encoding="utf8")
+            self.assertEqual(0, measure_run.native_delegations(sessions, run_dir=run, events=events)["delegations"]["native_invocations"]["accepted_final"])
+
+            # 5) 归档成功不能反推已审；审读过的是旧版也不算当前已审
+            for review in ({"required": True, "verdict": None, "current": False}, {"required": True, "verdict": "ready", "current": False}):
+                answer(publication={"mode": "archive", "receipt": "doc/receipt.json", "review": review})
+                archived = look()["story_publication"]
+                self.assertEqual(("archived", False), (archived["state"], archived["review_verified"]), review)
+
+            # 6) 用同一请求核同一份正文；没有宿主结论时记未观察到，不拿插件自报顶替
+            answer(publication=reviewed)
             cli_rel = "doc/extensions/devops/base/skills/story/scripts/core/story-cli.mjs"
-            with mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(home)}):
-                sd = end_target.story_delivery(root, "doc/features", "AR-R07-OBS", cli_rel, obs.get("story_acceptance"), native_publication=sp)
-            self.assertTrue(sd["ok"] and sd["structure_ok"] and sd["native_accepted"] and sd["review_verified"], sd)
-            self.assertEqual(info["rf"], sd["request_file"])
+            sd = end_target.story_delivery(root, "doc/features", fid, cli_rel, look()["story_acceptance"], native_publication=sp)
+            self.assertTrue(sd["ok"] and sd["native_accepted"] and sd["review_verified"], sd)
+            self.assertEqual(request, sd["request_file"])
+            alone = end_target.story_delivery(root, "doc/features", fid, cli_rel, None, native_publication=None)
+            self.assertEqual(("unobserved_native", False), (alone["review_status"], alone["review_verified"]))
 
-            # 3) 对照：无宿主 native_publication 时记 unobserved_native / review_verified=False（绝不拿插件自报替代）
-            sd_unobs = end_target.story_delivery(root, "doc/features", "AR-R07-OBS", cli_rel, None, native_publication=None)
-            self.assertEqual("missing", sd_unobs["review_status"])
-            self.assertFalse(sd_unobs["review_verified"])
+            # 7) 稿已交、没有工程运行，不能算工程交付
+            with mock.patch.dict(os.environ, as_candidate(root)):
+                whole = end_target.observe(root, "doc/features", fid, {"kind": "delivery"}, case=None, story_build=cli_rel)
+            self.assertFalse(whole["reached"])
+            self.assertEqual(("known", "local_reviewed"), (whole["publish_state"]["state"], whole["publish_state"]["publication_state"]))
 
-            # 4) 对照：把 publication.json 改为 archived 但缺有效独立审读判词时，archived 不得反推 review_verified=True
-            pub_path = (root / info["rf"]).parent / "publication.json"
-            orig_pub_bytes = pub_path.read_bytes()
-            pub_doc = json.loads(orig_pub_bytes.decode("utf8"))
-            pub_doc["review"] = {"verdict": {"status": "needs_revision", "findings": []}}
-            pub_doc["delivery"] = {"status": "archived"}
-            pub_path.write_text(json.dumps(pub_doc, ensure_ascii=False, indent=2), encoding="utf8")
-            with mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(home)}):
-                obs_arch_unrev = end_target.observe_native(
-                    root, "", (), feature="AR-R07-OBS", publication_requests=(info["rf"],), story_initiated=True,
-                )
-            self.assertFalse((obs_arch_unrev.get("story_publication") or {}).get("review_verified"), obs_arch_unrev)
+            # 8) 两张请求都对得上时不猜最近一张；命令指认了哪张就看哪张
+            first, other = answer(publication=reviewed), "doc/reports/request/other/component-design/request.json"
+            row = {k: first[k] for k in host_data("requests")["items"][0]}
+            use_host_replies(root, requests=[row, {**row, "request_file": other}], delivery=[
+                {"when": {"request_file": f}, "reply": host_reply("delivery", {**first, "request_file": f})} for f in (request, other)])
+            both = look()
+            self.assertEqual("unknown", both["story_publication"]["state"])
+            self.assertIn(other, both["story_publication"]["error"])
+            self.assertEqual(request, look(publication_requests=(request,))["request_file"])
 
-            # 5) S08 观察分流：完整 delivery 误走 --deliver-publication（无 run_id）走 publication_requests，不误进 source_only 核验，
-            #    同时展示 publish_state 稿件现状与工程未达（reached=False）；多出版候选不选最近一个
-            pub_path.write_bytes(orig_pub_bytes)
-            with mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(home)}):
-                deliv_obs = end_target.observe(
-                    root, "doc/features", "AR-R07-OBS", {"kind": "delivery"},
-                    case=None, story_build=cli_rel,
-                    batches=[(["check-component-blueprint.ts", "--deliver-publication", "--request-file", info["rf"]],
-                              {"request_file": info["rf"]})],
-                )
-            self.assertFalse(deliv_obs["reached"], "仅有直接出版回件无工程 run 时不得判 delivery 到达")
-            self.assertFalse(any("仅取本单" in m for m in deliv_obs["missing"]), deliv_obs["missing"])
-            self.assertEqual("known", deliv_obs["publish_state"]["state"], deliv_obs["publish_state"])
-            self.assertEqual("local_reviewed", deliv_obs["publish_state"]["publication_state"])
-
-            with mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(home)}):
-                amb_obs = end_target.observe_native(
-                    root, "", (), feature="AR-R07-OBS",
-                    publication_requests=(info["rf"], "doc/reports/request/other/component-design/request.json"),
-                    story_initiated=True,
-                )
-            self.assertEqual("unreadable", (amb_obs.get("story_publication") or {}).get("state"), amb_obs)
-            self.assertIn("多份独立交稿请求", (amb_obs.get("story_publication") or {}).get("error", ""))
-
-            # 6) S08 _source_index ES 模块直读（替代失效的 --action blueprint CLI）与编译缓存外置不遮蔽真实业务/受保护文件变化
-            idx, bp_ref, why = rc._source_index("AR-R07-OBS", project_root=root)
-            self.assertIsNotNone(idx, (bp_ref, why))
-            self.assertTrue(any(f["path"] == info["rf"] for f in idx.get("projectFiles", [])), idx)
+            # 9) 设计引用与原请求也来自公开查询；读口没了就全部未知，不回退私有读法
+            index, _, why = rc._source_index(fid, project_root=root)
+            self.assertEqual([request, other], [f["path"] for f in index["projectFiles"]], why)
+            without_host_reads(root)
+            blind = look()
+            self.assertTrue(blind["framework_verified"])
+            self.assertEqual((None, None, None), (blind["story_publication"], blind["delivery_projection"], blind["work_remaining"]))
+            self.assertIn("公开只读接口不可用", str(blind["problems"]))
+            self.assertIsNone(rc._source_index(fid, project_root=root)[0])
 
             out_dir = Path(tmp) / "case-out"
             out_dir.mkdir(parents=True, exist_ok=True)
@@ -1307,16 +1247,16 @@ class S01ObserverBriefAndAttributionTests(unittest.TestCase):
             for k in ("NODE_COMPILE_CACHE", "V8_COMPILE_CACHE_CACHE_DIR", "TS_NODE_CACHE_DIRECTORY"):
                 cache_p = Path(cli_env[k]).resolve()
                 self.assertFalse(cache_p.is_relative_to(root.resolve()), f"{k} 必须位于工作区外：{cache_p}")
-            before_ws = _tree_snapshot(root)
+            before_ws = snapshot()
             # 无模型 Node 子进程写入编译缓存目录 -> 工作区零变化；修改 framework.local.json 或业务源码 -> 保持可见
             p_cache = subprocess.run(
                 ["node", "-e", "const fs=require('fs'),p=require('path'); fs.writeFileSync(p.join(process.env.V8_COMPILE_CACHE_CACHE_DIR,'probe.bin'),'c');"],
                 cwd=str(root), env={**os.environ, **cli_env}, capture_output=True, text=True, timeout=30,
             )
             self.assertEqual(0, p_cache.returncode, p_cache.stderr)
-            self.assertEqual(before_ws, _tree_snapshot(root), "外置编译缓存写入不得改变工作区正式输入")
-            (root / "framework.local.json").write_text('{"probe":true}\n', encoding="utf8")
-            self.assertNotEqual(before_ws, _tree_snapshot(root), "受保护文件 framework.local.json 的变化必须保持可见")
+            self.assertEqual(before_ws, snapshot(), "外置编译缓存写入不得改变工作区正式输入")
+            story.write_text(DRAFT + "\n改动\n", encoding="utf8")
+            self.assertNotEqual(before_ws, snapshot(), "业务文件的变化必须保持可见")
 
 
 if __name__ == "__main__":

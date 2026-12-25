@@ -1,15 +1,12 @@
 """S02 插件提供方交付物与 S02/S03 临时目录/正式独审报告/业务知识清单独立治理测试。"""
 from __future__ import annotations
 
-import atexit
 import hashlib
-import io
 import json
 import os
 import shutil
 import subprocess
 import sys
-import tarfile
 import tempfile
 import unittest
 from pathlib import Path
@@ -19,30 +16,11 @@ import yaml
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "test" / "scripts"))
 import publish_to_demo  # noqa: E402
+from ext_workspace import ENTERPRISE_SOURCE, HOST_READS_PUBLICLY, PROJECT_KNOWLEDGE, use_host_replies, without_host_reads  # noqa: E402
 
 DEV_EXT = REPO_ROOT / "extensions"
 DEV_DEVOPS = DEV_EXT / "devops"
 FW_SRC = REPO_ROOT / "demo" / "framework"
-LEGACY_DEMO_COMMIT = "860cf4e2"
-_LEGACY_DEMO_TMP = tempfile.TemporaryDirectory(prefix="s03-legacy-demo-ext-")
-atexit.register(_LEGACY_DEMO_TMP.cleanup)
-
-
-def _extract_legacy_demo_ext() -> Path:
-    """从保留的历史 1.x 基线提交 860cf4e2 提取 demo/doc/extensions，仓内 demo 切 2.0 后旧布局回归仍恒测真实旧对象。"""
-    dest = Path(_LEGACY_DEMO_TMP.name) / "demo" / "doc" / "extensions"
-    if dest.is_dir():
-        return dest
-    raw = subprocess.check_output(
-        ["git", "archive", "--format=tar", LEGACY_DEMO_COMMIT, "demo/doc/extensions"],
-        cwd=str(REPO_ROOT),
-    )
-    with tarfile.open(fileobj=io.BytesIO(raw), mode="r:") as tf:
-        tf.extractall(_LEGACY_DEMO_TMP.name, filter="data")
-    return dest
-
-
-DEMO_EXT = _extract_legacy_demo_ext()
 
 
 def _run(cmd: list[str], cwd: Path) -> subprocess.CompletedProcess:
@@ -94,6 +72,7 @@ class S02ProviderAndPackagingTests(unittest.TestCase):
             td_path = Path(td)
             target = td_path / "host"
             _init_git_target(target)
+            use_host_replies(target)
             config = target / "framework.config.json"
             settings = json.loads(config.read_text(encoding="utf-8"))
             settings["materialized_adapters"] = ["opencode"]
@@ -127,9 +106,9 @@ class S02ProviderAndPackagingTests(unittest.TestCase):
                 bridge = target / ".opencode/skill" / skill / "SKILL.md"
                 self.assertIn(f"doc/extensions/devops/{path}", bridge.read_text(encoding="utf-8"))
 
-            # 3) 目标自有物：业务知识与对接脚本就位后再装一次，安装不覆盖它们
-            shutil.copytree(REPO_ROOT / "demo" / "doc" / "extensions" / "devops" / "knowledge", devops / "knowledge")
-            shutil.copytree(REPO_ROOT / "demo" / "doc" / "extensions" / "devops" / "adapters", devops / "adapters")
+            # 3) 目标自有物：业务知识与没有登记的旧对接脚本就位后再装一次，安装不覆盖它们
+            shutil.copytree(PROJECT_KNOWLEDGE, devops / "knowledge")
+            shutil.copytree(ENTERPRISE_SOURCE / "adapters", devops / "adapters")
             own = tree(devops, ("knowledge", "adapters"))
             r_again = _ext_run(target, "install", "--source", str(staging))
             self.assertEqual(0, r_again.returncode, r_again.stdout + r_again.stderr)
@@ -146,9 +125,9 @@ class S02ProviderAndPackagingTests(unittest.TestCase):
             source_rel = m_src.group(1)
             self.assertEqual("doc/extensions/devops/base/skills/story/SKILL.md", source_rel)
             skill_txt = (target / Path(*source_rel.split("/"))).read_text(encoding="utf-8")
-            m_cli = re.search(r'node\s+"?<ext>/devops/base/skills/story/scripts/core/story-cli\.mjs"?', skill_txt)
+            m_cli = re.search(r'node\s+"?<插件目录>/base/skills/story/scripts/core/story-cli\.mjs"?', skill_txt)
             self.assertIsNotNone(m_cli)
-            cli = m_cli.group().replace('"', '').replace("<ext>", "doc/extensions").split()
+            cli = m_cli.group().replace('"', '').replace("<插件目录>", source_rel.partition("/base/")[0]).split()
             local = target / "doc/features/LOCAL-S02"
             (local/"inbox").mkdir(parents=True)
             (local/"inbox/note.md").write_text("需求原件", encoding="utf8")
@@ -160,8 +139,14 @@ class S02ProviderAndPackagingTests(unittest.TestCase):
             self.assertEqual(0, r_status.returncode, r_status.stdout + r_status.stderr)
             self.assertEqual("local", json.loads(r_status.stdout)["source"])
             entries = devops / "base/skills/story-adaptation/scripts/entries.mjs"
-            check = _run(["node", str(entries), "--project-root", str(target), "--action", "check"], target)
+            look = ["node", str(entries), "--project-root", str(target), "--action", "check"]
+            check = _run(look, target)
             self.assertEqual(0, check.returncode, check.stdout + check.stderr)
+            if not HOST_READS_PUBLICLY:
+                without_host_reads(target)
+                unknown = _run(look, target)
+                self.assertEqual(2, unknown.returncode, "宿主没有公开读口时，装没装好只能报未核")
+                self.assertIn("安装状态未核", unknown.stderr)
             fresh = td_path / "fresh-pack"
             publish_to_demo.pack_external_base(DEV_EXT, fresh)
             for rel in packed:

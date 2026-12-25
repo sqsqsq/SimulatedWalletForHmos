@@ -16,10 +16,9 @@ import yaml
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "test" / "scripts"))
 import publish_to_demo  # noqa: E402
-from ext_workspace import link_framework as _link_fw  # noqa: E402
+from ext_workspace import AWAITING_HOST, HOST_READS_PUBLICLY, PROJECT_KNOWLEDGE, link_framework as _link_fw  # noqa: E402
 
 DEV_EXT = REPO_ROOT / "extensions"
-DEMO_EXT = REPO_ROOT / "demo" / "doc" / "extensions"
 NPX = "npx.cmd" if os.name == "nt" else "npx"
 
 
@@ -199,33 +198,37 @@ class _S37ActivationAutoAdaptBase(unittest.TestCase):
         dev_ver: str,
         dirty_non_fw,
     ) -> None:
-        """R13 + 裁决 6：在克隆与适配节点验证五个出口同源、四类宿主情景、恢复重入、写锁/人改/写失败与同版幂等。"""
+        """在克隆与适配节点验证：安装状态只有一份算法，入口桥的问题如实报出但不推翻知识结论，以及写锁、人改、写失败与同版幂等。"""
         def set_adapters(repo: Path, adapters: list[str]) -> None:
             cfg_p = repo / "framework.config.json"
             cfg = json.loads(cfg_p.read_text(encoding="utf-8"))
             cfg["materialized_adapters"] = adapters
             cfg_p.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
 
-        def run_exits(repo: Path) -> dict[str, tuple[subprocess.CompletedProcess, dict | None]]:
-            base = repo / "doc" / "extensions" / "devops" / "base" / "skills" / "story-adaptation" / "scripts"
-            entries_mjs = base / "entries.mjs"
-            scan_mjs = base / "adapt-scan.mjs"
-            p_ent = _run(["node", str(entries_mjs), "--project-root", str(repo), "--action", "check"], repo)
-            d_ent = json.loads(p_ent.stdout) if p_ent.stdout.strip().startswith("{") else None
-            p_chk = _run(["node", str(scan_mjs), "--check", "--target", str(repo)], repo)
-            p_st = _run(["node", str(scan_mjs), "--status", "--target", str(repo)], repo)
-            d_st = json.loads(p_st.stdout) if p_st.stdout.strip().startswith("{") else None
-            p_mark = _run(["node", str(scan_mjs), "--mark-adapted", "--target", str(repo)], repo)
-            p_app = _run(["node", str(scan_mjs), "--apply", "--target", str(repo)], repo)
-            m_follow = re.search(r"^\[adapt-scan\] (?:当前差异与状态|按版本跟进)：(\{.*\})$", p_app.stdout, re.M)
-            d_follow = json.loads(m_follow.group(1)) if m_follow else None
-            return {
-                "entries": (p_ent, d_ent),
-                "check": (p_chk, None),
-                "status": (p_st, d_st),
-                "mark": (p_mark, None),
-                "apply": (p_app, d_follow),
-            }
+        def scan(repo: Path, mode: str) -> subprocess.CompletedProcess:
+            script = repo / "doc/extensions/devops/base/skills/story-adaptation/scripts/adapt-scan.mjs"
+            return _run(["node", str(script), mode, "--target", str(repo)], repo)
+
+        def exits(repo: Path) -> tuple[dict, dict]:
+            """安装状态与适配状态各取一次。有问题也退 0，两处给出的安装状态必须是同一份。"""
+            p_ent = _run(["node", str(repo / "doc/extensions/devops/base/skills/story-adaptation/scripts/entries.mjs"),
+                          "--project-root", str(repo), "--action", "check"], repo)
+            p_st = scan(repo, "--status")
+            self.assertEqual((0, 0), (p_ent.returncode, p_st.returncode), p_ent.stderr + p_st.stderr)
+            ent, st = json.loads(p_ent.stdout), json.loads(p_st.stdout)
+            self.assertEqual(ent, st["entries"])
+            return ent, st
+
+        def adaptation_stays_valid(st: dict) -> None:
+            """知识两份摘要没变：入口怎样都不影响适配结论，也不要求重审或重写知识。"""
+            self.assertEqual((True, []), (st["adaptation_complete"], st["pending_reasons"]))
+            self.assertEqual("persisted", st["knowledge"]["review"]["source"])
+            for mode in ("--check", "--apply"):
+                proc = scan(clone_a, mode)
+                self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+                self.assertNotIn("交独立审查", proc.stdout + proc.stderr)
+            self.assertFalse(cl_adapt_dir.exists(), "已适配时 --check / --apply 不得创建 .adapt/")
+            self.assertEqual(cl_mf_orig, cl_mf_p.read_bytes())
 
         cl_cfg_p = clone_a / "framework.config.json"
         cl_cfg_orig = cl_cfg_p.read_bytes()
@@ -236,120 +239,45 @@ class _S37ActivationAutoAdaptBase(unittest.TestCase):
         cl_agents_orig = cl_agents_p.read_bytes() if cl_agents_p.exists() else None
 
         try:
-            # 1) 干净克隆基线：五出口一致通过且不创建 .adapt/，缺本机独审时 --mark-adapted 仍拒写
-            ex0 = run_exits(clone_a)
-            self.assertEqual(0, ex0["entries"][0].returncode, ex0["entries"][0].stdout)
-            self.assertEqual([], ex0["entries"][1]["problems"])
-            self.assertEqual([], ex0["entries"][1]["unsupported"])
-            self.assertTrue(all("未启用" in w for w in ex0["entries"][1]["warnings"]), ex0["entries"][1]["warnings"])
-            self.assertEqual(0, ex0["check"][0].returncode, ex0["check"][0].stderr)
-            self.assertEqual(0, ex0["status"][0].returncode, ex0["status"][0].stdout)
-            self.assertTrue(ex0["status"][1]["adaptation_complete"])
-            self.assertEqual("persisted", ex0["status"][1]["knowledge"]["review"]["source"])
-            self.assertEqual(0, ex0["apply"][0].returncode, ex0["apply"][0].stdout + ex0["apply"][0].stderr)
-            self.assertIn("零写入", ex0["apply"][0].stdout)
-            self.assertIsNotNone(ex0["apply"][1], ex0["apply"][0].stdout)
-            self.assertTrue(ex0["apply"][1]["adaptation_complete"])
-            self.assertEqual(ex0["status"][1]["entries"], ex0["apply"][1]["entries"])
-            self.assertFalse(cl_adapt_dir.exists(), "干净克隆已适配时 --apply 预判不得创建 .adapt/")
-            self.assertEqual(2, ex0["mark"][0].returncode, "缺本机独审不得仅凭持久摘要写入游标")
-            self.assertEqual(cl_mf_orig, cl_mf_p.read_bytes())
+            # 1) 干净克隆基线：没有本机独审报告，凭登记的两份摘要就是已适配
+            ent, st = exits(clone_a)
+            self.assertEqual(("ready", []), (ent["status"], ent["problems"]))
+            adaptation_stays_valid(st)
+            self.assertIn("项目知识已适配", scan(clone_a, "--apply").stdout)
 
-            # 2) 有可用桥另有不支持宿主：warnings/unsupported 独立披露且不替不支持者签桥，仍签适配完成且零 .adapt/ 创建
+            # 2) 有可用桥另有不支持的宿主：只披露，不算安装问题
             set_adapters(clone_a, ["opencode", "unsupported-host"])
-            ex_mix = run_exits(clone_a)
-            self.assertEqual(0, ex_mix["entries"][0].returncode, ex_mix["entries"][0].stdout)
-            self.assertEqual([], ex_mix["entries"][1]["problems"])
-            self.assertEqual([".opencode/skill/story/SKILL.md"], ex_mix["entries"][1]["present_bridges"])
-            self.assertEqual(1, len(ex_mix["entries"][1]["unsupported"]), ex_mix["entries"][1]["unsupported"])
-            self.assertIn("unsupported-host", ex_mix["entries"][1]["unsupported"][0])
-            self.assertIn("通过宿主根入口导航读取 Skill", ex_mix["entries"][1]["unsupported"][0])
-            self.assertIn(ex_mix["entries"][1]["unsupported"][0], ex_mix["entries"][1]["warnings"])
-            self.assertEqual(0, ex_mix["check"][0].returncode, ex_mix["check"][0].stderr)
-            self.assertIn("宿主入口限制提示", ex_mix["check"][0].stdout)
-            self.assertIn("unsupported-host", ex_mix["check"][0].stdout)
-            self.assertEqual(0, ex_mix["status"][0].returncode, ex_mix["status"][0].stdout)
-            self.assertTrue(ex_mix["status"][1]["adaptation_complete"], ex_mix["status"][1])
-            self.assertEqual([], ex_mix["status"][1]["pending_reasons"])
-            self.assertEqual([".opencode/skill/story/SKILL.md"], ex_mix["status"][1]["entries"]["present_bridges"])
-            self.assertEqual(ex_mix["entries"][1]["unsupported"], ex_mix["status"][1]["entries"]["unsupported"])
-            self.assertEqual(ex_mix["entries"][1]["warnings"], ex_mix["status"][1]["entries"]["warnings"])
-            self.assertEqual(0, ex_mix["apply"][0].returncode, ex_mix["apply"][0].stdout + ex_mix["apply"][0].stderr)
-            self.assertIn("零写入", ex_mix["apply"][0].stdout)
-            self.assertIn("宿主入口限制提示", ex_mix["apply"][0].stdout)
-            self.assertTrue(ex_mix["apply"][1]["adaptation_complete"])
-            self.assertEqual(ex_mix["status"][1]["entries"], ex_mix["apply"][1]["entries"])
-            self.assertFalse(cl_adapt_dir.exists(), "有可用桥加不支持宿主且已适配时 --apply 预判不得创建 .adapt/")
-            self.assertEqual(2, ex_mix["mark"][0].returncode)
-            self.assertEqual(cl_mf_orig, cl_mf_p.read_bytes())
+            ent, st = exits(clone_a)
+            self.assertEqual(("ready", []), (ent["status"], ent["problems"]))
+            self.assertEqual([".opencode/skill/story/SKILL.md"], ent["present_bridges"])
+            self.assertEqual(1, len(ent["unsupported"]), ent["unsupported"])
+            self.assertIn("unsupported-host", ent["unsupported"][0])
+            self.assertIn("通过宿主根入口导航读取 Skill", ent["unsupported"][0])
+            self.assertIn(ent["unsupported"][0], ent["warnings"])
+            adaptation_stays_valid(st)
 
-            # 3) 全不支持宿主：披露原生导航与限制，同时因无可用桥而五个出口全部不签完成、不重写知识
+            # 3) 全是不支持的宿主：一座可用桥都没有，报安装问题和该怎么读；知识结论不受牵连
             set_adapters(clone_a, ["unsupported-host"])
-            ex_unsup = run_exits(clone_a)
-            self.assertEqual(1, ex_unsup["entries"][0].returncode, ex_unsup["entries"][0].stdout)
-            self.assertEqual([], ex_unsup["entries"][1]["present_bridges"])
-            self.assertTrue(ex_unsup["entries"][1]["problems"])
-            self.assertIn("没有可用桥", ex_unsup["entries"][1]["problems"][0])
-            self.assertIn("通过宿主根入口导航读取 Skill", ex_unsup["entries"][1]["problems"][0])
-            self.assertTrue(ex_unsup["entries"][1]["warnings"])
-            self.assertEqual(1, ex_unsup["check"][0].returncode)
-            self.assertIn("宿主入口", ex_unsup["check"][0].stderr)
-            self.assertEqual(1, ex_unsup["status"][0].returncode, ex_unsup["status"][0].stdout)
-            self.assertFalse(ex_unsup["status"][1]["adaptation_complete"])
-            self.assertEqual(["plugin_entries:1"], ex_unsup["status"][1]["pending_reasons"])
-            self.assertEqual(ex_unsup["entries"][1]["problems"], ex_unsup["status"][1]["entries"]["problems"])
-            self.assertEqual(2, ex_unsup["mark"][0].returncode)
-            self.assertEqual(cl_mf_orig, cl_mf_p.read_bytes())
-            self.assertEqual(1, ex_unsup["apply"][0].returncode, ex_unsup["apply"][0].stdout + ex_unsup["apply"][0].stderr)
-            self.assertTrue((cl_adapt_dir / ".gitignore").is_file(), "--apply 预判应随入口未过判定未完成")
-            self.assertIn("知识可用", ex_unsup["apply"][0].stdout)
-            self.assertIn("宿主入口问题", ex_unsup["apply"][0].stdout)
-            self.assertIn("无需重写或重审知识", ex_unsup["apply"][0].stdout)
-            self.assertNotIn("交独立审查", ex_unsup["apply"][0].stdout)
-            self.assertNotIn("现在做这些适配吗", ex_unsup["apply"][0].stdout)
-            self.assertFalse(ex_unsup["apply"][1]["adaptation_complete"])
-            self.assertEqual(["plugin_entries:1"], ex_unsup["apply"][1]["pending_reasons"])
-            self.assertEqual(ex_unsup["status"][1]["entries"], ex_unsup["apply"][1]["entries"])
-            shutil.rmtree(cl_adapt_dir, ignore_errors=True)
+            ent, st = exits(clone_a)
+            self.assertEqual(("missing_bridge", []), (ent["status"], ent["present_bridges"]))
+            self.assertIn("通过宿主根入口导航读取 Skill", "\n".join(ent["problems"]))
+            adaptation_stays_valid(st)
+            self.assertIn("missing_bridge", scan(clone_a, "--check").stdout, "--check 要把安装问题一并说出来")
 
-            # 4) 两座受支持已选桥缺一（opencode + claude 缺 claude）：五个出口统一报缺且不要求重写知识
+            # 4) 两座受支持的桥缺一座：点名缺哪座
             set_adapters(clone_a, ["opencode", "claude"])
-            ex_miss = run_exits(clone_a)
-            self.assertEqual(1, ex_miss["entries"][0].returncode, ex_miss["entries"][0].stdout)
-            self.assertIn(".claude/commands/story.md", "\n".join(ex_miss["entries"][1]["problems"]))
-            self.assertEqual([".opencode/skill/story/SKILL.md"], ex_miss["entries"][1]["present_bridges"])
-            self.assertEqual(1, ex_miss["check"][0].returncode)
-            self.assertIn(".claude/commands/story.md", ex_miss["check"][0].stderr)
-            self.assertEqual(1, ex_miss["status"][0].returncode, ex_miss["status"][0].stdout)
-            self.assertFalse(ex_miss["status"][1]["adaptation_complete"])
-            self.assertEqual(["plugin_entries:1"], ex_miss["status"][1]["pending_reasons"])
-            self.assertEqual(ex_miss["entries"][1]["problems"], ex_miss["status"][1]["entries"]["problems"])
-            self.assertEqual(2, ex_miss["mark"][0].returncode)
-            self.assertEqual(cl_mf_orig, cl_mf_p.read_bytes())
-            self.assertEqual(1, ex_miss["apply"][0].returncode, ex_miss["apply"][0].stdout + ex_miss["apply"][0].stderr)
-            self.assertIn("知识可用", ex_miss["apply"][0].stdout)
-            self.assertIn(".claude/commands/story.md", ex_miss["apply"][0].stdout)
-            self.assertIn("无需重写或重审知识", ex_miss["apply"][0].stdout)
-            self.assertFalse(ex_miss["apply"][1]["adaptation_complete"])
-            self.assertEqual(["plugin_entries:1"], ex_miss["apply"][1]["pending_reasons"])
-            self.assertEqual(ex_miss["status"][1]["entries"], ex_miss["apply"][1]["entries"])
+            ent, st = exits(clone_a)
+            self.assertEqual(("missing_bridge", [".opencode/skill/story/SKILL.md"]), (ent["status"], ent["present_bridges"]))
+            self.assertIn(".claude/commands/story.md", "\n".join(ent["problems"]))
+            adaptation_stays_valid(st)
 
-            # 5) 恢复后重入：补齐物化桥后清理临时 .adapt/ 再重入，五出口全部恢复且不再写 .adapt/
+            # 5) 补齐物化后恢复就绪
             p_mat, _ = _ext_cli(clone_a, "materialize")
             self.assertEqual(0, p_mat.returncode, p_mat.stdout + p_mat.stderr)
-            shutil.rmtree(cl_adapt_dir, ignore_errors=True)
-            ex_rec = run_exits(clone_a)
-            self.assertEqual(0, ex_rec["entries"][0].returncode, ex_rec["entries"][0].stdout)
-            self.assertEqual([".claude/commands/story.md", ".opencode/skill/story/SKILL.md"],
-                             sorted(ex_rec["entries"][1]["present_bridges"]))
-            self.assertEqual(0, ex_rec["check"][0].returncode, ex_rec["check"][0].stderr)
-            self.assertEqual(0, ex_rec["status"][0].returncode, ex_rec["status"][0].stdout)
-            self.assertTrue(ex_rec["status"][1]["adaptation_complete"])
-            self.assertEqual("persisted", ex_rec["status"][1]["knowledge"]["review"]["source"])
-            self.assertEqual(0, ex_rec["apply"][0].returncode, ex_rec["apply"][0].stdout + ex_rec["apply"][0].stderr)
-            self.assertIn("零写入", ex_rec["apply"][0].stdout)
-            self.assertTrue(ex_rec["apply"][1]["adaptation_complete"])
-            self.assertFalse(cl_adapt_dir.exists(), "恢复后干净克隆重入 --apply 不得新建 .adapt/")
+            ent, st = exits(clone_a)
+            self.assertEqual(("ready", []), (ent["status"], ent["problems"]))
+            self.assertEqual([".claude/commands/story.md", ".opencode/skill/story/SKILL.md"], sorted(ent["present_bridges"]))
+            adaptation_stays_valid(st)
         finally:
             cl_cfg_p.write_bytes(cl_cfg_orig)
             shutil.rmtree(clone_a / ".claude", ignore_errors=True)
@@ -375,21 +303,13 @@ class _S37ActivationAutoAdaptBase(unittest.TestCase):
         g_mf = g_ext / "devops" / "knowledge" / "manifest.yaml"
         g_cfg_orig = (guard_repo / "framework.config.json").read_bytes()
 
-        # 6a) 即使有本机有效独审，入口不合格（全不支持 / 两座缺一）仍阻断 --mark-adapted；有可用桥+不支持放行并披露
+        # 6a) 入口桥缺失不挡登记：登记只看知识内容与独审
+        mf_snap = g_mf.read_bytes()
         try:
-            mf_snap = g_mf.read_bytes()
-            for bad_adapters in (["unsupported-host"], ["opencode", "claude"]):
-                set_adapters(guard_repo, bad_adapters)
-                p_bad_mark = _run(["node", str(g_scan), "--mark-adapted", "--target", str(guard_repo)], guard_repo)
-                self.assertEqual(2, p_bad_mark.returncode, f"{bad_adapters}: {p_bad_mark.stdout}{p_bad_mark.stderr}")
-                self.assertIn("宿主入口核对不符", p_bad_mark.stderr)
-                self.assertEqual(mf_snap, g_mf.read_bytes())
-
-            set_adapters(guard_repo, ["opencode", "unsupported-host"])
-            p_mix_mark = _run(["node", str(g_scan), "--mark-adapted", "--target", str(guard_repo)], guard_repo)
-            self.assertEqual(0, p_mix_mark.returncode, p_mix_mark.stdout + p_mix_mark.stderr)
-            self.assertIn("宿主入口限制提示", p_mix_mark.stdout)
-            self.assertIn("已一致零写入", p_mix_mark.stdout)
+            set_adapters(guard_repo, ["unsupported-host"])
+            p_mark = _run(["node", str(g_scan), "--mark-adapted", "--target", str(guard_repo)], guard_repo)
+            self.assertEqual(0, p_mark.returncode, p_mark.stdout + p_mark.stderr)
+            self.assertIn("已一致零写入", p_mark.stdout)
             self.assertEqual(mf_snap, g_mf.read_bytes())
         finally:
             (guard_repo / "framework.config.json").write_bytes(g_cfg_orig)
@@ -496,11 +416,11 @@ class _S37ActivationAutoAdaptBase(unittest.TestCase):
 
 def _exercise_init(case, repo, skill, feature):
     # 通过实际物化的桥运行只取件命令，不能依赖已退的 next 创建阶段状态。
-    entry = re.search(r'node\s+"?(<ext>/devops/base/skills/story/scripts/core/story-cli\.mjs)"?', skill)
+    entry = re.search(r'node\s+"?(<插件目录>/base/skills/story/scripts/core/story-cli\.mjs)"?', skill)
     case.assertIsNotNone(entry)
     config = json.loads((repo / "framework.config.json").read_text(encoding="utf8"))
     ext = config.get("paths", {}).get("extension_dir") or "doc/extensions"
-    cli = ["node", entry.group(1).replace("<ext>", ext)]
+    cli = ["node", entry.group(1).replace("<插件目录>", f"{ext}/devops")]
     home = repo / "doc/features" / feature
     (home / "inbox").mkdir(parents=True)
     (home / "inbox/text.md").write_text("本地材料", encoding="utf8")
@@ -514,6 +434,7 @@ def _exercise_init(case, repo, skill, feature):
 
 
 class S37ActivationAutoAdaptTests(_S37ActivationAutoAdaptBase):
+    @unittest.skipUnless(HOST_READS_PUBLICLY, AWAITING_HOST)
     def test_s37_fresh_install_no_enable_enable_reinstall_upgrade_clone_and_disable(self) -> None:
         import re  # noqa: PLC0415
 
@@ -593,12 +514,13 @@ class S37ActivationAutoAdaptTests(_S37ActivationAutoAdaptBase):
             self.assertEqual(bridges_b, _host_bridges(repo_b))
 
             # 3) 在 repo_a 显式 adapt（--apply 按需创建 .adapt/.gitignore + 独审 + 对接 + 游标 2.0.8）
-            shutil.copytree(REPO_ROOT / "test" / "fixtures" / "demo-extension" / "knowledge", ext_a / "knowledge")
+            shutil.copytree(PROJECT_KNOWLEDGE, ext_a / "knowledge")
             k_rel_files = sorted(p.relative_to(ext_a / "knowledge").as_posix() for p in (ext_a / "knowledge").rglob("*.md"))
             (ext_a / "knowledge" / "manifest.yaml").write_text(
                 "entries:\n" + "".join(f"  - {{path: {p}, enabled: true}}\n" for p in k_rel_files),
                 encoding="utf-8",
             )
+            # 基础包旁边放两件没有登记的旧对接脚本：安装、升级、停用和卸载都不碰它们
             ad_dir = ext_a / "devops" / "adapters" / "scripts"
             ad_dir.mkdir(parents=True, exist_ok=True)
             (ad_dir / "story.js").write_text("const m = process.argv[2]; if (m === 'fetch' && process.argv.includes('--batch-dir')) process.stdout.write('{}');\n", encoding="utf-8")
@@ -665,7 +587,7 @@ class S37ActivationAutoAdaptTests(_S37ActivationAutoAdaptBase):
             self.assertFalse((clone_a / "doc" / "extensions" / "devops" / ".adapt").exists())
             self.assertEqual([], dirty_non_fw(clone_a))
 
-            # 5b) R13 + 裁决 6：统一五出口（entries check / --check / --status / --apply 预判 & printFollowUp / --mark-adapted）与适配写保护
+            # 5b) 各出口的安装状态与适配结论，以及适配写保护
             self._verify_r13_five_exits_and_write_protections(repo_a, clone_a, root, dev_ver, dirty_non_fw)
 
             # 6) S41/S44 共用后继升版→停用→卸载→inspect 校验（全新历史）
@@ -706,7 +628,7 @@ class S41R2LiveStoryBridgeTests(_S37ActivationAutoAdaptBase):
             cmd_status = cli + ["status", "--feature", "LOCAL-R2", "--json"]
             self.assertFalse((repo / "doc" / "extensions" / "devops" / ".adapt").exists(), "普通 /story 起步不得创建 .adapt/")
 
-            # 3) 核对正文与子路由（update / archive / stats / knowledge / phases / rules）引用的全部 <ext>/devops/base/ 路径均落到真实文件
+            # 3) 核对正文与子路由（update / archive / stats / knowledge / phases / rules）引用的全部 <插件目录>/base/ 路径均落到真实文件
             base_root = repo / "doc" / "extensions" / "devops" / "base"
             for doc_p in list(base_root.rglob("*.md")) + list(base_root.rglob("*.yaml")):
                 if doc_p.name == "upgrade-changes.md":
@@ -714,8 +636,8 @@ class S41R2LiveStoryBridgeTests(_S37ActivationAutoAdaptBase):
                 txt = doc_p.read_text(encoding="utf-8")
                 self.assertNotIn("doc/extensions/base/", txt, f"残留旧 1.x 路径: {doc_p}")
                 self.assertNotIn("doc/extensions/adapters/", txt, f"残留旧 1.x adapters 路径: {doc_p}")
-                for ref in re.findall(r"(?:<ext>|doc/extensions)/devops/base/[A-Za-z0-9_./-]+", txt):
-                    resolved = ref.replace("<ext>", ext_dir)
+                for ref in re.findall(r"(?:<插件目录>|doc/extensions/devops)/base/[A-Za-z0-9_./-]+", txt):
+                    resolved = ref.replace("<插件目录>", f"{ext_dir}/devops")
                     if "<" in resolved:
                         continue
                     self.assertTrue((repo / Path(*resolved.split("/"))).exists(), f"{doc_p.name} 引用不存在: {ref}")

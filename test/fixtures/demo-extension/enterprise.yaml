@@ -1,0 +1,18 @@
+# 模拟企业片段：只供组完整包使用，本文件不随包交付。
+version: "3.0.0.1-rc.1"
+bindings:
+  story-policy:
+    at: request.delivery@1
+    purpose: rule
+    kind: action
+    ref: adapters/hooks/story-policy.mjs
+    required: true
+    enabled_by_default: true
+  story-archive-action:
+    at: request.delivery@1
+    purpose: external_write
+    kind: action
+    ref: base/hooks/blueprint/archive-story.mjs
+    enabled_by_default: false
+indexes:
+  - {path: adapters/knowledge/manifest.yaml}

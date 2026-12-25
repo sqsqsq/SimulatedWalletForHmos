@@ -2,21 +2,23 @@
 /**
  * 外部取材动作（binding: `blueprint-fetch-source`, at: `component-design.before_source_binding@1`）。
  *
- * - 输入载荷：`{ project_root, plugin_id, locator, request_ref, blueprint_id, component_id, material_dir }`；
+ * - 输入载荷：`{ project_root, plugin_id, locator, request_ref, blueprint_id, component_id, material_dir, origin, interaction, selection_sha256 }`；
+ * - 用户的选择由主会话核实并登记，宿主复核后把结果放在 `interaction` 里交来。本动作只比对，不查交互，也不凭委托消息相同放行；
+ *   `selection_sha256` 是续办时带来的选用摘要，要与现在的选用记录是同一份，没带时按记录和磁盘实物核；
  * - 所有写入严格限定在宿主传入的 `material_dir` 内（经 `resolveAuthorizedPath` 强制约束）；
- * - 显式独立目录（`local:`）按目录读取；按单请求区分系统单与本地单，绝不在选择缺失、身份不符或全部排除时退回整目录扫描；
- * - 系统回执件与本地补件走同一按件身份、版本与用途分派（工程正文 → `materialization`，辅助图 → `material_sources`，出版查阅 → `publication_sources`）；
+ * - 普通目录（`local:`）按目录读取；单目录和它的收件箱按那张单办。选择缺失、身份不符或全部排除时绝不退回整目录扫描；
+ * - 系统件、直放原稿与收件箱走同一按件身份、版本与用途分派（工程正文 → `materialization`，辅助图 → `material_sources`，出版查阅 → `publication_sources`）；
  * - 任一承载本单决定的可读非图片单件 > 262144 字节（256 KiB）或转换/读取失败时返回合法 `waiting`，不截断、不伪报 `success`。
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  atomicWriteJson, CU_PREFIX, isSystemRequirement, isValidFeatureId, plainFeatureRoot,
-  relDisplay, resolveAuthorizedPath, sha256Hex,
+  atomicWriteJson, CU_PREFIX, enterpriseUnavailable, isValidFeatureId, LEFTOVER_ENTERPRISE, plainFeatureRoot,
+  relDisplay, resolveAuthorizedPath, sha256Hex, sameTicket, sourceOf, ticketOfDir,
 } from '../shared/paths.mjs';
 import { acquire, readBatch } from '../../skills/story/scripts/core/material-batch.mjs';
-import { IMG_EXTS, runDocxSvg } from '../../skills/story/scripts/core/material-inventory.mjs';
+import { batchPieces, buildInventory, droppedImages, entryKey, fileDigest, hasLocalMaterial, runDocxSvg, selectionScope, systemItemId } from '../../skills/story/scripts/core/material-inventory.mjs';
 
 const MAX_READABLE_BYTES = 262144; // 256 KiB 单件可读正文上限
 const REASON_RE = /^[a-z][a-z0-9_-]{0,63}$/;
@@ -47,9 +49,8 @@ function makeWaiting(reason, unlockCondition, extra = null) {
 }
 
 function makeStableItemId(item, index, used) {
-  let raw = item.kind === 'system' && item.role && item.ticket
-    ? `${item.role.toLowerCase()}-${item.ticket}`
-    : `src-${index + 1}-${String(item.readable_sha256 || '').slice(0, 8) || 'item'}`;
+  let raw = (item.kind === 'system' && systemItemId(item.role, item.ticket))
+    || `src-${index + 1}-${String(item.readable_sha256 || '').slice(0, 8) || 'item'}`;
   raw = raw.replace(/[^A-Za-z0-9._:-]+/g, '-').replace(/^[^A-Za-z0-9]+/, '');
   if (!STABLE_ID_RE.test(raw)) raw = `item-${index + 1}`;
   let id = raw;
@@ -62,87 +63,30 @@ function makeStableItemId(item, index, used) {
   return id;
 }
 
-/** 严格区分显式独立目录（local:）、系统单（AR*）与普通本地单；拒绝 CU 编码冒充外部定位符。 */
+/** 认来源：普通目录直接读，单号、单目录和收件箱都按单办。明示本地时不联网，也不接受 CU 编码冒充外部定位符。 */
 function resolveAcquireSource(ctx, projectRoot) {
   const locator = String(ctx?.locator ?? '').trim();
   const blueprintId = String(ctx?.blueprint_id ?? '').trim();
   if (!locator) {
     return { error: makeWaiting('missing_locator', '原请求缺少外部来源定位符 locator，请明确单号或本地来源路径后继续。') };
   }
+  const ticket = (feature, kind, allowNetwork) => ({
+    source: { projectRoot, feature, locator: feature, kind, featureRoot: plainFeatureRoot(projectRoot, feature), allowNetwork },
+  });
   if (locator.startsWith('local:')) {
-    const rel = locator.slice('local:'.length).trim();
-    const abs = resolveAuthorizedPath(projectRoot, [projectRoot], rel);
-    return {
-      source: {
-        sourceKind: 'explicit_dir',
-        projectRoot,
-        feature: blueprintId || path.basename(abs),
-        locator,
-        kind: 'local',
-        sourceDir: abs,
-        allowNetwork: false,
-      },
-    };
+    const abs = resolveAuthorizedPath(projectRoot, [projectRoot], locator.slice('local:'.length).trim());
+    const id = ticketOfDir(projectRoot, abs);
+    if (id) return ticket(id, sourceOf(projectRoot, id).kind === 'system' ? 'system' : 'local', false);
+    return { source: { projectRoot, feature: blueprintId || path.basename(abs), locator, kind: 'local', sourceDir: abs, allowNetwork: false } };
   }
   if (locator.startsWith(CU_PREFIX)) {
     return { error: makeWaiting('invalid_locator', `取材动作不接受施工单位编码（${locator}）冒充外部来源定位符，请传真实单号或本地来源。`) };
   }
-  if (isSystemRequirement(locator)) {
-    const fRoot = plainFeatureRoot(projectRoot, locator);
-    return {
-      source: {
-        sourceKind: 'system_ticket',
-        projectRoot,
-        feature: locator,
-        locator,
-        kind: 'system',
-        featureRoot: fRoot,
-        allowNetwork: true,
-      },
-    };
-  }
-  if (isValidFeatureId(locator)) {
-    const fRoot = plainFeatureRoot(projectRoot, locator);
-    const inboxDir = path.join(fRoot, 'inbox');
-    const materialsPath = path.join(fRoot, 'AR', 'story-src', 'materials.json');
-    if (fs.existsSync(inboxDir) || fs.existsSync(materialsPath)) {
-      return {
-        source: {
-          sourceKind: 'local_ticket',
-          projectRoot,
-          feature: locator,
-          locator,
-          kind: 'local',
-          featureRoot: fRoot,
-          allowNetwork: false,
-        },
-      };
-    }
-  }
-  return { error: makeWaiting('invalid_locator', '请指明外部单号或已存在的本地单号，本地原件由原请求直接读取。') };
-}
-
-function readRequestIdentity(projectRoot, requestRef) {
-  const raw = String(requestRef ?? '').trim();
-  if (!raw) return null;
-  let reqAbs;
-  try {
-    reqAbs = resolveAuthorizedPath(projectRoot, [projectRoot], raw);
-  } catch {
-    return null;
-  }
-  if (!fs.existsSync(reqAbs) || !fs.statSync(reqAbs).isFile()) return null;
-  let doc;
-  try {
-    doc = JSON.parse(fs.readFileSync(reqAbs, 'utf8'));
-  } catch {
-    return null;
-  }
-  const intake = doc?.intake_context ?? {};
-  const sessionRef = intake.session_ref ?? intake.design_intent?.evidence?.session_ref ?? null;
-  const userId = intake.user?.id ?? intake.design_intent?.evidence?.user_id ?? null;
-  const sourceOnly = intake.design_intent?.source_only === true || doc?.design_intent?.source_only === true;
-  return { session_ref: sessionRef, user_id: userId, source_only: sourceOnly };
+  const origin = sourceOf(projectRoot, locator);
+  if (origin.kind === 'unknown') return { error: makeWaiting('enterprise_unavailable', enterpriseUnavailable(origin.reason)) };
+  if (origin.kind === 'system') return ticket(origin.ticket, 'system', true);
+  if (isValidFeatureId(locator) && hasLocalMaterial(plainFeatureRoot(projectRoot, locator))) return ticket(locator, 'local', false);
+  return { error: makeWaiting('invalid_locator', `请指明外部单号或已存在的本地单号，本地原件由原请求直接读取。${origin.leftover ? LEFTOVER_ENTERPRISE : ''}`) };
 }
 
 function copyBatchFile(projectRoot, materialDirAbs, relInsideBatch, srcAbs, expectedSha = null) {
@@ -170,45 +114,66 @@ function writeBatchBytes(projectRoot, materialDirAbs, relInsideBatch, bytes) {
   return { path: relDisplay(projectRoot, targetAbs), sha256: sha256Hex(bytes), bytes: bytes.length };
 }
 
-function buildExcludedMatcher(sel) {
-  const scopedKeys = new Set();
-  const ids = new Set();
-  const addEntry = (ent) => {
-    if (!ent) return;
-    const p = posix(String(ent.path ?? '').trim()).replace(/^inbox\//, '');
-    const kind = ent.kind ?? (ent.from_receipt ? 'system' : null);
-    if (p && kind) scopedKeys.add(`${kind}:${p}`);
-    else if (p) scopedKeys.add(`any:${p}`);
-    if (ent.id) ids.add(String(ent.id));
-  };
-  for (const ex of sel.excluded ?? []) addEntry(ex);
-  for (const ent of sel.selected_items ?? []) {
-    if (ent?.usage === 'excluded') addEntry(ent);
+/** 还没有选用记录时该运行的唯一一条命令：外部单先取件，其余直接盘点。 */
+function selectionCommand(projectRoot, source, requestRef) {
+  const batches = path.join(source.featureRoot, 'materials');
+  const fetched = fs.existsSync(batches) ? fs.readdirSync(batches).map(d => path.join(batches, d, '.batch-receipt.json')).filter(f => fs.existsSync(f)) : [];
+  const verb = source.kind === 'system' && source.allowNetwork && !fetched.length ? `init ${source.feature}`
+    : `status --feature ${source.feature}${fetched.length === 1 ? ` --receipt ${relDisplay(projectRoot, fetched[0])}` : ''}`;
+  return `story-cli ${verb} --request-file ${requestRef || '<本请求>'} --json`;
+}
+
+/** 选中的一件现在在哪、还是不是那一版。返回原件和随附图的位置，变化写进 `changed`。 */
+function locateSelected(projectRoot, source, { ent, key, assets, images }, changed) {
+  const within = p => resolveAuthorizedPath(projectRoot, [source.featureRoot], p);
+  const rel = key.slice(key.indexOf(':') + 1);
+  let abs = null;
+  try {
+    const inboxAbs = key.startsWith('local:') ? path.join(source.featureRoot, 'inbox', ...rel.split('/')) : null;
+    // 收件箱原件被移走时用登记时留存的副本；直放件和系统件只认原位置
+    abs = inboxAbs && fs.existsSync(inboxAbs) ? within(inboxAbs) : ent.original_path ? within(ent.original_path) : null;
+  } catch { changed.push(`${key} 路径越界`); return null; }
+  const sha = abs && fileDigest(abs);
+  if (!sha) { changed.push(`${key} 原件已缺失`); return null; }
+  if (sha !== ent.original_sha256) { changed.push(`${key} 内容已变化`); return null; }
+  for (const a of assets) {
+    let at = null;
+    try { at = within(a.path); } catch { /* 引到单目录以外的图从来没有选入 */ }
+    const now = at && fileDigest(at);
+    if ((now ?? null) !== (a.sha256 ?? null)) changed.push(`${key} 的随附图 ${a.path} ${!now ? '已缺失' : a.sha256 ? '已更换' : '补上了'}`);
   }
-  return {
-    size: scopedKeys.size + ids.size,
-    has(item) {
-      if (!item) return false;
-      const p = posix(String(item.path ?? item.origin ?? '').trim()).replace(/^inbox\//, '');
-      const kind = (item.from_receipt || item.kind === 'system') ? 'system' : 'local';
-      if (item.id && ids.has(String(item.id))) return true;
-      if (p && (scopedKeys.has(`${kind}:${p}`) || scopedKeys.has(`any:${p}`))) return true;
-      return false;
-    },
-  };
+  return { abs, images: images.map(i => ({ ...i, abs: path.resolve(projectRoot, i.path) })) };
+}
+
+/**
+ * 宿主交来的已核事实与选用记录是不是同一组定位。起点相同还不够：用户可能已在问答里改选。
+ * 返回停等说明，相符时返回 null。
+ */
+function choiceMismatch(source, sel, fact, requestRef, digest) {
+  const again = `带上 source_interaction 续办本请求 ${requestRef || ''}`.trim();
+  if (sel.locator !== source.feature || (fact?.status === 'ok' && !sameTicket(source.projectRoot, fact.data?.subject_ref, source.feature))) {
+    return makeWaiting('confirmation_invalid', `核实结果或选用记录说的不是 ${source.feature}。请主会话按本单最新答复重跑 story-cli import。`);
+  }
+  if (!sel.basis) return makeWaiting('confirmation_unverified', `${source.feature} 的选用记录没有核实依据，其中的件只作候选。请主会话用原问题重跑 story-cli import 补核，不让用户重答。`);
+  if (fact?.status !== 'ok') {
+    const why = fact?.status === 'stale' ? '用户后来更正过，请主会话先按更正的原话重跑 story-cli import' : '宿主没有交来核实结果，记录和材料都保留，不让用户重答';
+    return makeWaiting('confirmation_unverified', `${why}，再${again}。`);
+  }
+  if (fact.data.basis === 'origin' && sel.basis !== 'origin') return makeWaiting('confirmation_unverified', `用户后来又定过范围，宿主这次只核了最初的委托。请主会话${again}。`);
+  const same = ['basis', 'origin_ref', 'question_ref', 'reply_ref', 'message_ref'].every(k => (fact.data[k] ?? null) === (sel[k] ?? null));
+  if (!same) return makeWaiting('confirmation_invalid', '用户已经改选，选用记录还没跟上。请主会话按最新的话重跑 story-cli import，不重新提问。');
+  return !digest || digest === selectionScope(sel).sha256 ? null : makeWaiting('confirmation_invalid', `续办带来的选用摘要与现在的选用记录不是同一份。请主会话重跑 status 取最新的 source_interaction，再${again}。`);
 }
 
 /**
  * 解析按单同轮材料确认集合（唯一分派入口）：
- * - 显式独立目录（local:）与真实 source_only 请求保留直达；
- * - 未完成本轮确认时，系统单与本地单统一返回 waiting(source_selection_required)，外部请求次数为零；
- * - 已确认集合逐项核实身份、原件摘要，再按同一处用途分派（engineering / images_only / publication_only / excluded）。
+ * - 普通目录与只取件的请求直达；
+ * - 未完成本轮确认时统一返回 waiting(source_selection_required)，外部请求次数为零；
+ * - 已确认的件先逐件核原件和随附图，收齐全部变化一次返回，再按用途分派。
  */
-function resolveSameTurnSelection(projectRoot, materialDirAbs, source, reqIdentity) {
-  if (source.sourceKind === 'explicit_dir') return { mode: 'direct_acquire' };
-  if (source.sourceKind === 'system_ticket' && reqIdentity?.source_only === true) {
-    return { mode: 'direct_acquire' };
-  }
+function resolveSameTurnSelection(projectRoot, materialDirAbs, source, ctx) {
+  const requestRef = ctx.request_ref;
+  if (!source.featureRoot || ctx.origin?.source_only === true) return { mode: 'direct_acquire' };
 
   const matPath = path.join(source.featureRoot, 'AR', 'story-src', 'materials.json');
   let manifest = null;
@@ -219,228 +184,133 @@ function resolveSameTurnSelection(projectRoot, materialDirAbs, source, reqIdenti
       return { error: makeWaiting('source_selection_unreadable', `材料索引不可读（${err.message}），未回退扫描整目录，请修复后继续。`) };
     }
   }
-  const sel = manifest?.notes?.source_selection && typeof manifest.notes.source_selection === 'object'
-    ? manifest.notes.source_selection
-    : null;
-
-  if (!sel) {
+  const sel = manifest?.notes?.source_selection;
+  if (!sel || typeof sel !== 'object') {
     return {
-      error: makeWaiting(
-        'source_selection_required',
-        source.sourceKind === 'system_ticket'
-          ? `需求单 ${source.feature} 尚未完成本轮材料取件与范围确认，未直接发起外部拉取；请先运行 story-cli init/import 完成本轮确认。`
-          : `本地单 ${source.feature} 尚未完成本轮材料盘点与确认，未扫描整目录；请先运行 story-cli status/import 确认本次范围。`,
-      ),
+      error: makeWaiting('source_selection_required',
+        `${source.feature} 还没有确认本轮材料。请主会话运行 ${selectionCommand(projectRoot, source, requestRef)}，展示其中的问题，按答复导入后续办本请求。`),
     };
   }
 
-  const sameLocator = sel.locator === source.locator;
-  const exactSession = Boolean(reqIdentity?.session_ref && sel.session_ref === reqIdentity.session_ref);
-  const exactUser = Boolean(reqIdentity?.user_id && sel.user_id === reqIdentity.user_id);
-  if (!exactSession || !exactUser || !sameLocator) {
-    return {
-      error: makeWaiting(
-        'selection_identity_mismatch',
-        '本单已存在的材料确认记录不属于当前发起会话或请求，未继承旧选择且未退回整目录扫描；请在本轮重新确认材料范围。',
-      ),
-    };
-  }
-
-  if (source.sourceKind === 'system_ticket' && sel.receipt && sel.receipt.reqNo !== source.feature) {
+  const mismatch = choiceMismatch(source, sel, ctx.interaction, requestRef, ctx.selection_sha256);
+  if (mismatch) return { error: mismatch };
+  if (sel.receipt && sel.receipt.reqNo !== source.feature) {
     return { error: makeWaiting('source_changed_after_confirmation', '本轮登记的系统回执单号与当前请求不符，请回原请求重新核对来源。') };
   }
 
-  const excluded = buildExcludedMatcher(sel);
-  const receiptItemsByOrigin = new Map();
-  for (const r of sel.receipt?.items ?? []) {
-    if (r?.origin) receiptItemsByOrigin.set(r.origin, r);
-  }
-
+  const inv = buildInventory(projectRoot, { feature: source.feature, featureRoot: source.featureRoot, receipt: sel.receipt ?? null });
+  const excluded = new Set((sel.excluded ?? []).map(entryKey));
+  const known = new Set([...(sel.selected_items ?? []), ...(sel.unread ?? []), ...(sel.excluded ?? [])].map(entryKey));
+  const missing = [
+    ...(sel.unread ?? []).map(u => ({ kind: entryKey(u), reason: u.reason })),
+    ...inv.items.filter(i => (!known.has(i.key) || (i.state === 'pending' && !i.previous_usage)) && !i.edited_from && !i.same_as && i.state !== 'unknown')
+      .map(i => ({ kind: i.key, reason: known.has(i.key) ? '确认后换过，未选用' : i.state === 'imported' ? '已登记，本轮未选用' : '确认后新到，未选用' })),
+  ];
   const batchMeta = {
-    mode: source.kind === 'system' ? 'system' : 'local',
+    mode: source.kind,
     feature: source.feature,
     resumable_feature: source.feature,
     locator: source.locator,
     acquired_at: new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'),
     destination: relDisplay(projectRoot, materialDirAbs),
-    items: [],
-    images: [],
-    originals: [],
-    reviews: [],
-    missing: [],
-    remote_baseline: null,
+    items: [], images: [], originals: [], reviews: [], missing, remote_baseline: null,
   };
 
-  const files = [];
-  const pubOnlyPaths = [];
-  const extraImages = [];
-  let sawAnySystemSelected = false;
+  const changed = [], rows = [];
+  for (const piece of batchPieces(sel, relDisplay(projectRoot, source.featureRoot))) {
+    if (excluded.has(piece.key) || piece.usage === 'excluded') continue;
+    const at = locateSelected(projectRoot, source, piece, changed);
+    if (at) rows.push({ ...piece, ...at });
+  }
+  if (changed.length) {
+    return { error: makeWaiting('source_changed_after_confirmation', `以下材料在确认后有变化，请回原请求只重核这些件，其余保留：${[...new Set(changed)].join('；')}`) };
+  }
 
-  for (const ent of sel.selected_items ?? []) {
-    if (!ent || excluded.has(ent) || ent.usage === 'excluded') continue;
-    const isSystem = Boolean(ent.from_receipt || ent.kind === 'system');
-    const itemKind = isSystem ? 'system' : 'local';
-    const usage = ent.class === 'IMAGES' ? 'images_only' : (ent.usage || 'engineering');
-    const relKey = posix(String(ent.path ?? '').replace(/^inbox\//, ''));
-    if (!relKey) continue;
-    const recIt = isSystem ? (receiptItemsByOrigin.get(relKey) ?? null) : null;
-    const wantSha = ent.original_sha256 ?? recIt?.original_sha256 ?? null;
-
-    let abs = null;
-    try {
-      if (isSystem) {
-        const origPath = ent.original_path ?? recIt?.original_path ?? null;
-        if (!origPath || !wantSha) {
-          return { error: makeWaiting('source_changed_after_confirmation', `系统回执项缺少原件路径或摘要：${relKey}`) };
-        }
-        abs = resolveAuthorizedPath(projectRoot, [source.featureRoot], origPath);
-      } else {
-        const inboxAbs = path.join(source.featureRoot, 'inbox', ...relKey.split('/'));
-        abs = fs.existsSync(inboxAbs)
-          ? resolveAuthorizedPath(projectRoot, [source.featureRoot], inboxAbs)
-          : (ent.original_path ? resolveAuthorizedPath(projectRoot, [source.featureRoot], ent.original_path) : null);
-      }
-    } catch {
-      return { error: makeWaiting('source_changed_after_confirmation', `已确认来源路径越界：${relKey}`) };
-    }
-    if (!abs || !fs.existsSync(abs) || !fs.statSync(abs).isFile()) {
-      return { error: makeWaiting('source_changed_after_confirmation', `已确认来源原件已缺失：${relKey}，请回原请求重新核对材料。`) };
-    }
-    const rawBytes = fs.readFileSync(abs);
-    if (wantSha && sha256Hex(rawBytes) !== wantSha) {
-      return { error: makeWaiting('source_changed_after_confirmation', `已确认来源在确认后发生变化：${relKey}，请回原请求重新核对新版。`) };
-    }
-    if (isSystem) sawAnySystemSelected = true;
-
-    const uniqueRel = `${itemKind}/${relKey}`;
+  const files = [], pubOnlyPaths = [], extraImages = [];
+  const supplied = new Set();
+  const supply = (file) => { if (!supplied.has(file.origin)) { supplied.add(file.origin); files.push(file); } };
+  const conflict = rel => ({ error: makeWaiting('source_acquisition_error', `材料落盘冲突：${rel}，请由宿主重新签发空目录`) });
+  for (const { ent, key, kind, usage, picture, name, side, place, abs, sha256, images } of rows) {
     if (usage === 'publication_only') {
-      const copied = copyBatchFile(projectRoot, materialDirAbs, `publication/${uniqueRel}`, abs, wantSha);
-      if (!copied) return { error: makeWaiting('source_changed_after_confirmation', `出版查阅件校验失败：${relKey}`) };
-      pubOnlyPaths.push(copied.path);
+      for (const want of [{ place, abs, sha256 }, ...images]) {
+        const copied = copyBatchFile(projectRoot, materialDirAbs, want.place, want.abs, want.sha256);
+        if (!copied) return conflict(want.place);
+        pubOnlyPaths.push(copied.path);
+      }
       continue;
     }
-
     if (usage === 'images_only') {
-      const preAssets = Array.isArray(ent.assets) && ent.assets.length
-        ? ent.assets
-        : (Array.isArray(recIt?.assets) && recIt.assets.length ? recIt.assets : null);
-      const ext = path.extname(abs).toLowerCase();
-      if (preAssets) {
-        for (let idx = 0; idx < preAssets.length; idx += 1) {
-          const a = preAssets[idx];
-          let aAbs;
-          try {
-            aAbs = resolveAuthorizedPath(projectRoot, [source.featureRoot], a.path);
-          } catch {
-            return { error: makeWaiting('source_changed_after_confirmation', `仅取图资产路径越界：${a.path}`) };
-          }
-          const base = path.posix.basename(posix(a.path));
-          const copied = copyBatchFile(projectRoot, materialDirAbs, `aux-images/${uniqueRel}/${String(idx + 1).padStart(2, '0')}-${base}`, aAbs, a.sha256);
-          if (!copied) return { error: makeWaiting('source_changed_after_confirmation', `仅取图资产在确认后变化或缺失：${a.path}`) };
-          extraImages.push({ origin: `${uniqueRel}#${base}`, path: copied.path, sha256: copied.sha256, bytes: copied.bytes, kind: itemKind });
+      const addImage = (origin, saved) => extraImages.push({ origin, path: saved.path, sha256: saved.sha256, bytes: saved.bytes, kind: kind === 'system' ? kind : 'local' });
+      if (picture || images.length) {
+        for (const want of picture ? [{ place, abs, sha256 }] : images) {
+          const copied = copyBatchFile(projectRoot, materialDirAbs, want.place, want.abs, want.sha256);
+          if (!copied) return conflict(want.place);
+          addImage(picture ? side : `${side}#${path.posix.basename(want.rel)}`, copied);
         }
-      } else if (IMG_EXTS.has(ext)) {
-        const copied = copyBatchFile(projectRoot, materialDirAbs, `aux-images/${uniqueRel}`, abs, wantSha);
-        if (!copied) return { error: makeWaiting('source_changed_after_confirmation', `仅取图独立图片校验失败：${relKey}`) };
-        extraImages.push({ origin: uniqueRel, path: copied.path, sha256: copied.sha256, bytes: copied.bytes, kind: itemKind });
-      } else if (ext === '.docx') {
+      } else if (path.extname(abs).toLowerCase() === '.docx') {
         let converted;
         try {
           converted = runDocxSvg(['--convert', abs, '--asset-ref', '@media']);
         } catch (err) {
-          return { error: makeWaiting('source_unreadable', `仅取图文档转换失败（${relKey}）：${err.message}`) };
+          return { error: makeWaiting('source_unreadable', `仅取图文档转换失败（${key}）：${err.message}`) };
         }
-        const mediaEntries = Object.entries(converted.media_base64 ?? {}).sort((a, b) => cmpStr(a[0], b[0]));
-        if (!mediaEntries.length) {
-          batchMeta.missing.push({ kind: uniqueRel, reason: '仅取图文档内未包含可提取图片，已跳过正文' });
-        } else {
-          for (const [mName, b64] of mediaEntries) {
-            const mBuf = Buffer.from(b64, 'base64');
-            const savedImg = writeBatchBytes(projectRoot, materialDirAbs, `aux-images/${uniqueRel}/${path.posix.basename(mName)}`, mBuf);
-            if (!savedImg) return { error: makeWaiting('source_acquisition_error', `仅取图提取落盘冲突：${relKey}#${mName}`) };
-            extraImages.push({ origin: `${uniqueRel}#${mName}`, path: savedImg.path, sha256: savedImg.sha256, bytes: savedImg.bytes, kind: itemKind });
-          }
+        const media = Object.entries(converted.media_base64 ?? {}).sort((a, b) => cmpStr(a[0], b[0]));
+        if (!media.length) missing.push({ kind: side, reason: '仅取图文档内未包含可提取图片，已跳过正文' });
+        for (const [name, b64] of media) {
+          const saved = writeBatchBytes(projectRoot, materialDirAbs, `${place}/${path.posix.basename(name)}`, Buffer.from(b64, 'base64'));
+          if (!saved) return conflict(`${side}#${name}`);
+          addImage(`${side}#${name}`, saved);
         }
       } else {
-        batchMeta.missing.push({ kind: uniqueRel, reason: '仅取图来源不含可提取图片，已跳过正文' });
+        missing.push({ kind: side, reason: '仅取图来源不含可提取图片，已跳过正文' });
       }
       continue;
     }
 
-    if (isSystem) {
-      files.push({
-        origin: relKey,
-        bytes: rawBytes,
-        id: ent.id || (recIt?.role && recIt?.ticket ? `system:${recIt.role}:${recIt.ticket}` : `system:${relKey}`),
-        kind: 'system',
-        role: ent.role ?? recIt?.role ?? null,
-        ticket: ent.ticket ?? recIt?.ticket ?? null,
-        title: ent.title ?? recIt?.title ?? null,
-        revision: ent.revision ?? recIt?.revision ?? null,
-        authority: ent.authority ?? recIt?.authority ?? null,
-        source_kind: ent.source_kind ?? recIt?.source_kind ?? recIt?.role ?? 'system',
-        reused: true,
+    const bytes = fs.readFileSync(abs);
+    if (kind === 'system') {
+      supply({
+        origin: name, bytes, id: key, kind: 'system', role: ent.role ?? null, ticket: ent.ticket ?? null, title: ent.title ?? null,
+        revision: ent.revision ?? null, authority: ent.authority ?? null, source_kind: ent.source_kind ?? 'system', reused: true,
       });
     } else {
-      files.push({
-        origin: `local-supplements/${relKey}`,
-        bytes: rawBytes,
-        id: ent.id || `local:${relKey}`,
-        kind: 'local',
-        source_kind: 'local_document',
-      });
+      // 直放件保留它在单目录里的相对位置，随附图才接得上
+      supply({ origin: name, bytes, id: key, kind: 'local', source_kind: 'local_document' });
+      for (const i of images) supply({ origin: i.name, bytes: fs.readFileSync(i.abs), id: `direct:${i.rel}`, kind: 'local' });
     }
   }
 
-  if (source.sourceKind === 'system_ticket' && sel.receipt) {
-    if (sawAnySystemSelected) {
+  if (sel.receipt) {
+    if (rows.some(r => r.key.startsWith('system:'))) {
       batchMeta.remote_baseline = sel.receipt.remote_baseline ?? null;
-      batchMeta.remote_attachments = sel.receipt.remote_attachments ?? null;
       batchMeta.baseline_gap = sel.receipt.baseline_gap ?? null;
       batchMeta.fetched_at = sel.receipt.fetched_at ?? null;
       batchMeta.parent_no = sel.receipt.parentNo ?? null;
       batchMeta.rr_no = sel.receipt.rrNo ?? null;
-      if (Array.isArray(sel.receipt.missing) && sel.receipt.missing.length) {
-        batchMeta.missing.push(...sel.receipt.missing);
-      }
+      missing.push(...(sel.receipt.missing ?? []));
     }
     for (const rv of sel.receipt.reviews ?? []) {
-      const rvRel = rv?.path ?? rv?.saved;
-      if (!rvRel || !rv?.sha256) continue;
-      try {
-        const rvAbs = resolveAuthorizedPath(projectRoot, [source.featureRoot], rvRel);
-        if (fs.existsSync(rvAbs) && fs.statSync(rvAbs).isFile()) {
-          const copied = copyBatchFile(projectRoot, materialDirAbs, `reviews/${path.posix.basename(rv.origin ?? rvRel)}`, rvAbs, rv.sha256);
-          if (copied) batchMeta.reviews.push({ origin: rv.origin ?? path.posix.basename(rvRel), path: copied.path, sha256: copied.sha256 });
-        }
-      } catch { /* 回流件仅作隔离留存，不阻断正式材料 */ }
+      const at = rv?.path ?? rv?.saved;
+      if (!at || !rv.sha256) continue;
+      // 同名回稿可能来自不同目录，按它在本批里的相对位置放
+      const rel = path.posix.relative(posix(sel.receipt.batch_dir ?? ''), posix(at)).replace(/^(?:remote-[^/]+|originals)\//, '');
+      let copied = null;
+      try { copied = copyBatchFile(projectRoot, materialDirAbs, `reviews/${rel}`, resolveAuthorizedPath(projectRoot, [source.featureRoot], at), rv.sha256); } catch { /* 记入缺口 */ }
+      if (copied) batchMeta.reviews.push({ origin: rv.origin ?? rel, path: copied.path, sha256: copied.sha256 });
+      else missing.push({ kind: `review:${rel}`, reason: '回流件没能留存到本批，正式材料不受影响' });
     }
   }
 
-  if (!files.length && !extraImages.length && !pubOnlyPaths.length) {
-    return {
-      error: makeWaiting(
-        excluded.size > 0 ? 'source_all_excluded' : 'source_empty',
-        excluded.size > 0
-          ? '本轮所有候选材料均已明确排除，未扩大范围，请补充适用材料或调整本轮选择后继续。'
-          : (batchMeta.missing.length
-            ? `本轮无可用工程正文（${batchMeta.missing.map(m => `${m.kind}: ${m.reason}`).join('；')}），未退回整目录扫描。`
-            : '本轮确认集合为空，未扩大范围，请先确认适用材料再继续。'),
-      ),
-    };
-  }
   if (!files.length) {
-    return {
-      error: makeWaiting(
-        'source_empty',
-        pubOnlyPaths.length && !extraImages.length
-          ? '本轮仅选定了出版查阅件，缺少承载工程决定的可读正文，未退回整目录扫描；请补充工程正文或调整用途。'
-          : '本轮仅选定了图片辅助资产，缺少承载工程决定的可读正文，未退回整目录扫描；请补充工程正文或调整用途。',
-      ),
-    };
+    if (!rows.length && excluded.size) return { error: makeWaiting('source_all_excluded', '本轮所有候选材料均已明确排除，未扩大范围，请补充适用材料或调整本轮选择后继续。') };
+    const why = pubOnlyPaths.length ? '只选定了仅供成文的件' : extraImages.length ? '只选定了图片' : missing.length ? `没有可用的工程正文（${missing.map(m => `${m.kind}: ${m.reason}`).join('；')}）` : '确认集合为空';
+    return { error: makeWaiting('source_empty', `本轮${why}，缺少承载工程决定的可读正文，未退回整目录扫描；请补充工程正文或调整用途。`) };
   }
 
-  const built = readBatch(projectRoot, materialDirAbs, files, batchMeta);
+  // 用户说明不要的图和已排除的件，正文引用到也不算缺
+  const dropped = new Set([...droppedImages(sel.image_decisions), ...[...excluded].map(k => k.replace(/^local:/, 'inbox/').replace(/^direct:/, ''))]
+    .map(p => (p.startsWith('inbox/') ? `local-supplements/${p.slice('inbox/'.length)}` : `direct/${p}`)));
+  const built = readBatch(projectRoot, materialDirAbs, files, batchMeta, { dropped });
   if (extraImages.length) built.images.push(...extraImages);
   return { mode: 'handled', batch: built, pubOnlyPaths };
 }
@@ -534,12 +404,11 @@ export default async function fetchSource(ctx) {
     const resolved = resolveAcquireSource(ctx, projectRoot);
     if (resolved.error) return resolved.error;
 
-    const reqIdentity = readRequestIdentity(projectRoot, ctx?.request_ref);
-    const sameTurn = resolveSameTurnSelection(projectRoot, materialDirAbs, resolved.source, reqIdentity);
+    const sameTurn = resolveSameTurnSelection(projectRoot, materialDirAbs, resolved.source, ctx);
     if (sameTurn.error) return sameTurn.error;
     const batch = sameTurn.mode === 'handled'
       ? sameTurn.batch
-      : acquire(resolved.source, materialDirAbs, { allowedRoots: [materialDirAbs] });
+      : acquire({ ...resolved.source, kind: resolved.source.allowNetwork ? 'system' : 'local' }, materialDirAbs, { allowedRoots: [materialDirAbs] });
     const explicitPubOnlyPaths = sameTurn.pubOnlyPaths ?? [];
     if (!batch.ok) {
       return makeWaiting(batch.reason || 'source_fetch_failed', batch.unlock_condition || '外部来源拉取失败，请核对单号与对接层后重试。', batch);
@@ -547,6 +416,8 @@ export default async function fetchSource(ctx) {
 
     const failed = batch.missing.filter(row => row.status === 'failed');
     if (failed.length) return makeWaiting('source_fetch_failed', failed.map(row => row.reason).join('、'));
+    // 只取件时把本单读得到的都交出，读不了的列缺；按选择办理时选中的件必须读得全
+    const listOnly = sameTurn.mode === 'direct_acquire' && Boolean(resolved.source.featureRoot) && !resolved.source.allowNetwork;
     const unreadable = [];
     const oversized = [];
     const maintenanceGaps = [];
@@ -560,6 +431,7 @@ export default async function fetchSource(ctx) {
       if (item.status !== 'ok' || !item.readable_path) {
         const msg = `${item.origin}（${item.error || '无法提取可读正文'}）`;
         if (isMaintenanceAux) maintenanceGaps.push({ kind: item.origin, reason: `维护辅助件不可读：${msg}` });
+        else if (listOnly) continue;
         else unreadable.push(msg);
         continue;
       }
@@ -656,8 +528,10 @@ export default async function fetchSource(ctx) {
         });
       }
       originImages.sort((a, b) => a.path.localeCompare(b.path));
+      // 可读稿可能转换过或改过链接，原件位置单独给出，各分片共用同一份
       const originInfo = {
         name: originName,
+        ...(item.original_path ? { path: relDisplay(projectRoot, resolveAuthorizedPath(projectRoot, [materialDirAbs], item.original_path)) } : {}),
         sha256: `sha256:${item.original_sha256}`,
         bytes: originBytes,
         ...(item.split_part ? { part: item.split_part, total_parts: item.split_total } : {}),

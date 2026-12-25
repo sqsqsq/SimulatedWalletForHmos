@@ -2053,7 +2053,7 @@ def _own_session_suffixes(ws_root: str | None, sessions: dict, events: list[dict
         roots = {f"{group.lstrip('/')}/{sid.lower()}" for sid in ids if sid}
     return group, sorted(roots)
 #: 输出失败或空提示，用来辅助判断是实际拿到外部内容还是仅尝试失败
-_ACCESS_FAILED_RE = re.compile(r"(?:cannot find path|no such file|does not exist|access is denied|filenotfounderror|enoent|permission denied|not found|unsupported image|invalid image)", re.IGNORECASE)
+_ACCESS_FAILED_RE = re.compile(r"(?:cannot find path|no such file|does not exist|access is denied|filenotfounderror|enoent|permission denied|not found|unsupported image|invalid image|pathnotfound|找不到路径|拒绝访问)", re.IGNORECASE)
 #: read_image 成功服务图片的返回证据（DSH 原件格式：<type>image</type>、image/png、WxH px、data:image/）
 _IMAGE_SERVED_RE = re.compile(r"(?:<type>\s*image\s*</type>|image/(?:png|jpe?g|webp|gif|svg|bmp)|\b\d+\s*x\s*\d+\s*px\b|data:image/)", re.IGNORECASE)
 _IMAGE_PATH_TAG_RE = re.compile(r"<path>\s*([^<\n]+?)\s*</path>", re.IGNORECASE)
@@ -3349,7 +3349,7 @@ def _is_historical_recorded_report_run(run_dir: Path | None, events: list[dict] 
             if doc.get("legacy_recorded_report") is True:
                 return True
             ver = str(doc.get("extension_version") or doc.get("product_version") or "").strip()
-            if ver.startswith(("1.", "2.0.0", "2.0.1", "2.0.2")):
+            if ver.startswith("1.") or ver.split("-")[0] in ("2.0.0", "2.0.1", "2.0.2"):
                 return True
             sa = str(doc.get("started_at") or "").strip()
             if sa:
@@ -3423,234 +3423,53 @@ def _child_calls_role(child: dict | None) -> tuple[str | None, str | None]:
 
 
 def _collect_native_request_invocations(run_dir: Path | None, events: list[dict] | None = None) -> dict | None:
-    """按同一原请求的正规定位 (canonical_request, role, invoke_id) 合并原生保全件与原生事件流。
+    """按 `(原请求, 角色, 调用号)` 合并原生事件流与观察时冻结的宿主回件（`host-replies.json`）。
 
-    - 仅凭原生身份或真实映射（request.json / manifest.json / 文档显式 request_file）归一请求路径，
-      绝不按目录名拼请求、不补造 unknown 或 design-author 角色、不静默后写覆盖冲突映射；
-    - 合法 start、end、publication / design-result 三类观测合到同一调用各补事实，不计重复交回；
-      缺可靠投递身份只影响本行，整体记 partial 与已知下界（duplicate_deliveries_min），保留其他行准确值；
-    - 绝不在观察器中根据正文摘要、ready、findings 或 success 重建 Maison 签收判定：
-      最终采信（accepted_final）只消费由原观察入口保全的权威原生完成投影及其与调用的明确关联；
-      缺权威接收或无法指到本次调用时标未证（None）并计 partial，不代签也不重跑。
+    - 派发、启动、终答、等待和重复交回只看事件流；请求归属只看事件自带的 `request_file` 或回件给出的运行归属，不按目录名猜；
+    - 哪些调用已采信、本单是否要稿，只看宿主回件。工程里的私有状态文件一律不读，没有回件就是未证，不代签；
+    - 缺可靠投递身份只影响本行，整体记 partial 与已知下界（duplicate_deliveries_min），保留其他行准确值。
     """
     hex64_re = re.compile(r"^[a-f0-9]{64}$", re.IGNORECASE)
     records: dict[tuple[str, str, str], dict[str, Any]] = {}
     problems: list[str] = []
     unverified_requests: set[str] = set()
     not_applicable_reqs: set[str] = set()
-    observed_reqs: set[str] = set()
     found_any_native_source = False
 
-    def _norm_rel(raw: str | None) -> str | None:
-        if not isinstance(raw, str):
-            return None
-        s = raw.strip().replace("\\", "/")
-        while s.startswith("./"):
-            s = s[2:]
-        s = re.sub(r"/+", "/", s).rstrip("/")
-        return s or None
-
-    def _canon_req_path(raw: str | None) -> str | None:
-        s = _norm_rel(raw)
-        if not s:
-            return None
-        for prefix in ("native-requests/", "reports/"):
-            if s.startswith(prefix):
-                s = s[len(prefix):]
-        if s.endswith("/publication.json") or s.endswith("/design-result.json"):
-            s = s.rsplit("/", 1)[0]
-        if s.endswith("/request.json"):
-            return s
-        return f"{s}/request.json"
-
-    def _safe_json(fp: Path, label: str) -> dict | None:
+    accepted: dict[str, set[str]] = {}
+    adopted: list[tuple[str, dict]] = []
+    owner: dict[str, str] = {}
+    frozen = run_dir / "host-replies.json" if run_dir is not None else None
+    if frozen is not None and frozen.is_file():
+        found_any_native_source = True
         try:
-            doc = json.loads(fp.read_text(encoding="utf-8"))
-            if not isinstance(doc, dict):
-                raise ValueError("顶层不是 JSON 对象")
-            return doc
-        except (OSError, ValueError) as exc:
-            problems.append(f"{label} 不可读或损坏：{exc}")
-            return None
-
-    # 0) 收集保全根并建立 目录/run_id -> 权威 canonical_request 映射（严禁后写静默覆盖冲突）
-    roots: list[Path] = []
-    if run_dir is not None:
-        for cand in (run_dir / "native-requests", run_dir / "reports", run_dir):
-            if cand.is_dir() and cand not in roots:
-                roots.append(cand)
-
-    dir_to_req: dict[Path, str] = {}
-    dir_conflicts: dict[Path, set[str]] = {}
-    run_id_to_req: dict[str, str] = {}
-    run_id_conflicts: dict[str, set[str]] = {}
-    seen_req_files: set[Path] = set()
-    request_docs: dict[Path, tuple[str, dict]] = {}
-
-    def _bind_unique(mapping: dict[Any, str], conflicts: dict[Any, set[str]], key: Any, canon: str, label: str) -> bool:
-        if key in conflicts:
-            conflicts[key].add(canon)
-            unverified_requests.add(canon)
-            return False
-        prev = mapping.get(key)
-        if prev is not None and prev != canon:
-            del mapping[key]
-            conflicts[key] = {prev, canon}
-            problems.append(f"{label} 请求映射冲突（{prev} vs {canon}），保留冲突未核，不后写覆盖")
-            unverified_requests.add(prev)
-            unverified_requests.add(canon)
-            return False
-        mapping[key] = canon
-        return True
-
-    for base in roots:
-        for fname in ("request.json", "manifest.json"):
-            for fp in sorted(base.rglob(fname)):
-                resolved = fp.resolve()
-                if resolved in seen_req_files:
-                    continue
-                seen_req_files.add(resolved)
-                rel_dir = _norm_rel(str(fp.parent.relative_to(base))) or "."
-                label = f"{rel_dir}/{fname}"
-                doc = _safe_json(fp, label)
-                if doc is None:
-                    found_any_native_source = True
-                    unverified_requests.add(label)
-                    continue
-                if fname == "request.json":
-                    found_any_native_source = True
-                    explicit = doc.get("request_file") or doc.get("origin_request")
-                    canon = _canon_req_path(explicit) if isinstance(explicit, str) and explicit.strip() else (
-                        _canon_req_path(rel_dir) if rel_dir != "." else None
-                    )
-                    if not canon:
-                        problems.append(f"{label} 缺少权威 request_file，留为缺证")
-                        unverified_requests.add(label)
-                        continue
-                    parent_res = fp.parent.resolve()
-                    if _bind_unique(dir_to_req, dir_conflicts, parent_res, canon, f"目录 {rel_dir}"):
-                        request_docs[parent_res] = (canon, doc)
-                    else:
-                        request_docs.pop(parent_res, None)
-                    rid = doc.get("run_id")
-                    if isinstance(rid, str) and rid.strip():
-                        _bind_unique(run_id_to_req, run_id_conflicts, rid.strip(), canon, f"run_id {rid.strip()}")
-                elif fname == "manifest.json":
-                    rid = doc.get("run_id")
-                    req_ref = doc.get("request_file") or doc.get("origin_request")
-                    if isinstance(req_ref, str) and req_ref.strip():
-                        canon = _canon_req_path(req_ref)
-                        if canon:
-                            if isinstance(rid, str) and rid.strip():
-                                _bind_unique(run_id_to_req, run_id_conflicts, rid.strip(), canon, f"run_id {rid.strip()}")
-                            _bind_unique(dir_to_req, dir_conflicts, fp.parent.resolve(), canon, f"目录 {rel_dir}")
-
-    # 0b) 采集已由原观察入口保全的权威原生完成投影（只读，绝不重建签收、绝不重跑）
-    receptions: dict[str, dict[str, Any]] = {}
-    reception_conflicts: set[str] = set()
-    seen_proj_files: set[Path] = set()
-
-    def _register_projection(proj: Any, label: str, *, verified_host: bool = False) -> None:
-        if not isinstance(proj, dict):
-            return
-        raw_req = proj.get("request_file")
-        req_key = _canon_req_path(raw_req) if isinstance(raw_req, str) and raw_req.strip() else None
-        is_auth = (proj.get("authoritative_completion") is True) or (verified_host and isinstance(proj.get("complete"), bool))
-        if not (is_auth and req_key and isinstance(proj.get("complete"), bool)):
-            return
-        req_flag = proj.get("required")
-        required = True if req_flag is None else bool(req_flag)
-        acc_raw = proj.get("accepted_invocations")
-        accepted_set: set[tuple[str, str]] | None = None
-        if isinstance(acc_raw, list):
-            accepted_set = set()
-            for item in acc_raw:
-                if isinstance(item, dict):
-                    r = str(item.get("role") or "").strip()
-                    i = str(item.get("invoke_id") or "").strip()
-                    if r and i:
-                        accepted_set.add((r, i))
-        entry = {
-            "required": required,
-            "complete": proj["complete"],
-            "accepted": accepted_set,
-            "source": label,
-        }
-        prev = receptions.get(req_key)
-        if prev is not None and (prev["complete"] != entry["complete"] or prev["required"] != entry["required"] or prev["accepted"] != entry["accepted"]):
-            reception_conflicts.add(req_key)
-            receptions.pop(req_key, None)
-            problems.append(f"{req_key} 存在相互冲突的原生接收投影（{prev['source']} vs {label}），保留未证")
-            unverified_requests.add(req_key)
-            return
-        if req_key not in reception_conflicts:
-            receptions[req_key] = entry
-
-    if run_dir is not None:
-        proj_candidates: list[Path] = []
-        for fname in ("state.json", "observation.json", "target-observation.json", "end-target.json", "native-reception.json", "publication-projection.json"):
-            fp = run_dir / fname
-            if fp.is_file():
-                proj_candidates.append(fp)
-        for base in roots:
-            for fname in ("native-reception.json", "publication-projection.json"):
-                for fp in sorted(base.rglob(fname)):
-                    proj_candidates.append(fp)
-        for fp in proj_candidates:
-            resolved = fp.resolve()
-            if resolved in seen_proj_files:
+            replies = [(row["query"], row["reply"]) for row in json.loads(frozen.read_text(encoding="utf-8"))]
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            replies = []
+            problems.append(f"host-replies.json 不可读或损坏：{exc}")
+            unverified_requests.add("host-replies.json")
+        for query, reply in replies:
+            if query.get("kind") not in ("delivery", "activities"):
                 continue
-            seen_proj_files.add(resolved)
-            lbl = _norm_rel(str(fp.relative_to(run_dir))) or fp.name
-            try:
-                pdoc = json.loads(fp.read_text(encoding="utf-8"))
-            except (OSError, ValueError):
+            if reply.get("status") != "ok":
+                problems.append(f"宿主没有答出 {json.dumps(query, ensure_ascii=False)}：{reply.get('reason') or reply.get('status')}")
+                unverified_requests.add(str(query.get("request_file") or query.get("run_id")))
                 continue
-            if not isinstance(pdoc, dict):
+            data = reply["data"]
+            req = data.get("request_file")
+            if not req:
                 continue
-            host_ok = pdoc.get("framework_verified") is True
-            _register_projection(pdoc, lbl, verified_host=host_ok)
-            for key in ("story_publication", "publish_state"):
-                _register_projection(pdoc.get(key), f"{lbl}:{key}", verified_host=host_ok)
-            closure = pdoc.get("closure")
-            if isinstance(closure, dict):
-                for key in ("publish_state", "story_publication"):
-                    _register_projection(closure.get(key), f"{lbl}:closure.{key}", verified_host=host_ok)
-            for list_key in ("story_publications", "receptions"):
-                arr = pdoc.get(list_key)
-                if isinstance(arr, list):
-                    for idx, item in enumerate(arr):
-                        _register_projection(item, f"{lbl}:{list_key}[{idx}]", verified_host=host_ok)
-
-    def _resolve_dir_request(target_dir: Path, base: Path, doc: dict | None = None) -> tuple[str | None, str | None]:
-        """仅经已核目录映射或文档显式 request_file 定位；绝不按目录名猜测。返回 (req_key, conflict_reason)。"""
-        cur = target_dir.resolve()
-        base_res = base.resolve()
-        probe = cur
-        while True:
-            if probe in dir_conflicts:
-                return None, f"目录映射存在冲突（{', '.join(sorted(dir_conflicts[probe]))}）"
-            if probe in dir_to_req:
-                return dir_to_req[probe], None
-            if probe == base_res or probe.parent == probe:
-                break
-            probe = probe.parent
-        if isinstance(doc, dict):
-            explicit_cands: list[str] = []
-            for cand in (
-                doc.get("request_file"),
-                ((doc.get("success") or {}).get("payload") or {}).get("request_file") if isinstance(doc.get("success"), dict) else None,
-                ((doc.get("pending") or {}).get("payload") or {}).get("request_file") if isinstance(doc.get("pending"), dict) else None,
-            ):
-                if isinstance(cand, str) and cand.strip():
-                    c = _canon_req_path(cand)
-                    if c and c not in explicit_cands:
-                        explicit_cands.append(c)
-            if len(explicit_cands) > 1:
-                return None, f"文档内出现冲突的 request_file（{', '.join(explicit_cands)}）"
-            if len(explicit_cands) == 1:
-                return explicit_cands[0], None
-        return None, None
+            if query["kind"] == "delivery":
+                if data["publication"]["required"] is False:
+                    not_applicable_reqs.add(req)
+                if (data.get("owner_run") or {}).get("run_id"):
+                    owner[data["owner_run"]["run_id"]] = req
+                continue
+            accepted.setdefault(req, set()).update(row["invoke_id"] for row in data["activities"] if row.get("invoke_id"))
+            adopted.extend((req, row) for row in data["activities"] if row.get("invoke_id"))
+            owner.update({row["run_id"]: req for row in data["activities"] if row.get("run_id")})
+            if data.get("run_id"):
+                owner[data["run_id"]] = req
 
     def _get_rec(req_key: str, role: str, inv_id: str) -> dict[str, Any]:
         key = (req_key, role, inv_id)
@@ -3674,10 +3493,6 @@ def _collect_native_request_invocations(run_dir: Path | None, events: list[dict]
             records[key] = ex
         return ex
 
-    def _add_session(rec: dict[str, Any], sess: Any) -> None:
-        if isinstance(sess, str) and sess.strip():
-            rec["sessions"].add(sess.strip())
-
     def _record_delivery(rec: dict[str, Any], delivery_id: str | None, *, explicit_duplicate: bool = False) -> None:
         if explicit_duplicate:
             rec["explicit_duplicate_deliveries"] += 1
@@ -3691,187 +3506,7 @@ def _collect_native_request_invocations(run_dir: Path | None, events: list[dict]
             if rec["anonymous_deliveries"] > 1 or len(rec["delivery_ids"]) >= 1:
                 rec["delivery_identity_unknown"] = True
 
-    # 1) 扫描原生保全目录中的 publication.json / design-result.json（每个物理文件只读一次；绝不重建签收判定）
-    seen_files: set[Path] = set()
-    pub_dirs_seen: set[Path] = set()
-    for base in roots:
-        for fname in ("publication.json", "design-result.json"):
-            for fp in sorted(base.rglob(fname)):
-                resolved = fp.resolve()
-                if resolved in seen_files:
-                    continue
-                seen_files.add(resolved)
-                found_any_native_source = True
-                rel_label = _norm_rel(str(fp.relative_to(base))) or fname
-                doc = _safe_json(fp, rel_label)
-                if doc is None:
-                    req_guess, _ = _resolve_dir_request(fp.parent, base, None)
-                    unverified_requests.add(req_guess or rel_label)
-                    continue
-                req_key, conflict_why = _resolve_dir_request(fp.parent, base, doc)
-                if not req_key:
-                    problems.append(f"{rel_label} {conflict_why or '缺少可唯一归属的原请求定位（不按目录名猜测）'}，留为缺证")
-                    unverified_requests.add(rel_label)
-                    continue
-
-                if fname == "publication.json":
-                    pub_dirs_seen.add(fp.parent.resolve())
-                    dec = doc.get("decision") if isinstance(doc.get("decision"), dict) else {}
-                    rule = dec.get("rule") if isinstance(dec.get("rule"), dict) else {}
-                    mode = str(dec.get("mode") or "").strip().lower()
-                    dec_not_required = (mode == "none") or (rule.get("required") is False) or (dec.get("required") is False)
-                    author = doc.get("author") if isinstance(doc.get("author"), dict) else {}
-                    rev = doc.get("review") if isinstance(doc.get("review"), dict) else {}
-                    fb = doc.get("feedback") if isinstance(doc.get("feedback"), dict) else {}
-                    corr = doc.get("correction") if isinstance(doc.get("correction"), dict) else {}
-                    draft_doc = doc.get("draft") if isinstance(doc.get("draft"), dict) else {}
-                    has_any_pub_inv = bool(
-                        author.get("invoke_id") or rev.get("invoke_id")
-                        or fb.get("feedback_invoke_id")
-                        or (isinstance(corr.get("author"), dict) and corr["author"].get("invoke_id"))
-                    )
-                    if dec_not_required and not has_any_pub_inv:
-                        not_applicable_reqs.add(req_key)
-                        continue
-
-                    # 仅记录执行/终答/等待事实，严禁从 draft_sha / review.verdict.status=ready / success.receipt 推断 accepted_final
-                    draft_sha = str((draft_doc.get("document") or {}).get("sha256") or "").strip() if isinstance(draft_doc.get("document"), dict) else ""
-                    has_valid_draft = bool(hex64_re.match(draft_sha))
-                    draft_author_inv = str(draft_doc.get("author_invocation") or "").strip() or None
-                    open_feedback = bool(fb) and fb.get("closed") is not True
-                    rev_verdict = rev.get("verdict") if isinstance(rev.get("verdict"), dict) else {}
-                    rev_status = str(rev_verdict.get("status") or "").strip().lower()
-
-                    if author.get("invoke_id"):
-                        a_inv = str(author["invoke_id"]).strip()
-                        rec = _get_rec(req_key, "design-publication-author", a_inv)
-                        rec["sources"].add("publication.json")
-                        _add_session(rec, author.get("provider_session_id"))
-                        if author.get("provider_session_id") or author.get("report_sha256") or author.get("report_ref") or has_valid_draft:
-                            rec["started"] = True
-                        if has_valid_draft and (draft_author_inv is None or draft_author_inv == a_inv):
-                            rec["final_reply"] = True
-                            if author.get("report_sha256"):
-                                _record_delivery(rec, f"report:{author['report_sha256']}")
-                        elif open_feedback and fb.get("feedback_invoke_id") == a_inv:
-                            rec["waiting"] = True
-                            rec["final_reply"] = True
-                            if fb.get("report_sha256"):
-                                _record_delivery(rec, f"report:{fb['report_sha256']}")
-                        elif not has_valid_draft:
-                            rec["waiting"] = True
-                        observed_reqs.add(req_key)
-
-                    if isinstance(corr.get("author"), dict) and corr["author"].get("invoke_id"):
-                        c_author = corr["author"]
-                        c_inv = str(c_author["invoke_id"]).strip()
-                        rec = _get_rec(req_key, "design-publication-author", c_inv)
-                        rec["sources"].add("publication.json")
-                        _add_session(rec, c_author.get("provider_session_id"))
-                        if c_author.get("provider_session_id") or c_author.get("report_sha256") or c_author.get("report_ref"):
-                            rec["started"] = True
-                        if corr.get("ready"):
-                            rec["final_reply"] = True
-                            if c_author.get("report_sha256"):
-                                _record_delivery(rec, f"report:{c_author['report_sha256']}")
-                        if corr.get("paused") is True:
-                            rec["waiting"] = True
-                        observed_reqs.add(req_key)
-
-                    if rev.get("invoke_id"):
-                        r_inv = str(rev["invoke_id"]).strip()
-                        rec = _get_rec(req_key, "design-publication-verifier", r_inv)
-                        rec["sources"].add("publication.json")
-                        _add_session(rec, rev.get("provider_session_id"))
-                        if rev.get("provider_session_id") or rev.get("report_sha256") or rev.get("report_ref") or rev_status:
-                            rec["started"] = True
-                        if rev_status in ("ready", "needs_owner") and not rev.get("incomplete"):
-                            rec["final_reply"] = True
-                            if rev.get("report_sha256"):
-                                _record_delivery(rec, f"report:{rev['report_sha256']}")
-                        if rev.get("incomplete") or rev_status in ("waiting", "needs_owner", ""):
-                            rec["waiting"] = True
-                        observed_reqs.add(req_key)
-
-                    if fb.get("feedback_invoke_id"):
-                        fb_inv = str(fb["feedback_invoke_id"]).strip()
-                        fb_role_raw = str(fb.get("role") or "").strip()
-                        if fb_role_raw in ("verifier", "design-publication-verifier"):
-                            fb_role = "design-publication-verifier"
-                        elif fb_role_raw in ("author", "design-publication-author"):
-                            fb_role = "design-publication-author"
-                        else:
-                            fb_role = ""
-                        if not fb_role:
-                            problems.append(f"{rel_label} feedback（invoke_id={fb_inv}）缺少明确角色，留为缺证")
-                            unverified_requests.add(f"missing_role:{req_key}:{fb_inv}")
-                        else:
-                            rec = _get_rec(req_key, fb_role, fb_inv)
-                            rec["sources"].add("publication.json")
-                            _add_session(rec, fb.get("provider_session_id"))
-                            if fb.get("provider_session_id") or fb.get("report_sha256") or fb.get("report_ref"):
-                                rec["started"] = True
-                            rec["final_reply"] = True
-                            if fb.get("report_sha256"):
-                                _record_delivery(rec, f"report:{fb['report_sha256']}")
-                            if not fb.get("closed"):
-                                rec["waiting"] = True
-                            observed_reqs.add(req_key)
-
-                    if not has_any_pub_inv and not dec_not_required:
-                        problems.append(f"{req_key} 的 publication.json 未免稿但尚无任何可核调用记录")
-                        unverified_requests.add(req_key)
-
-                elif fname == "design-result.json":
-                    outcome = doc.get("outcome") if isinstance(doc.get("outcome"), dict) else doc
-                    inv_id = str(outcome.get("invokeId") or outcome.get("invoke_id") or outcome.get("invocation_id") or "").strip()
-                    if not inv_id:
-                        problems.append(f"{rel_label} 缺少 invokeId，留为缺证")
-                        unverified_requests.add(req_key)
-                        continue
-                    role = str(doc.get("phase") or doc.get("role") or outcome.get("phase") or outcome.get("role") or "").strip()
-                    if not role:
-                        parent_parts = fp.parent.parts
-                        if len(parent_parts) >= 3 and parent_parts[-3] == "phases" and parent_parts[-1] == inv_id:
-                            role = parent_parts[-2]
-                    if not role:
-                        problems.append(f"{rel_label}（invoke_id={inv_id}）缺少明确角色，不补造 design-author，留为缺证")
-                        unverified_requests.add(f"missing_role:{req_key}:{inv_id}")
-                        continue
-                    rec = _get_rec(req_key, role, inv_id)
-                    rec["sources"].add("design-result.json")
-                    _add_session(rec, outcome.get("providerSessionId") or outcome.get("provider_session_id"))
-                    has_exec = (
-                        outcome.get("exitCode") is not None
-                        or outcome.get("exit_code") is not None
-                        or bool(outcome.get("providerSessionId") or outcome.get("provider_session_id"))
-                        or bool(outcome.get("durationMs") is not None)
-                        or bool(isinstance(outcome.get("output"), str) and outcome["output"].strip())
-                    )
-                    if has_exec:
-                        rec["started"] = True
-                    out_text = outcome.get("output") if isinstance(outcome.get("output"), str) else ""
-                    if outcome.get("ok") is True and out_text.strip():
-                        rec["final_reply"] = True
-                        deliv_sha = outcome.get("report_sha256") or doc.get("report_sha256") or hashlib.sha256(out_text.encode("utf-8")).hexdigest()
-                        _record_delivery(rec, f"report:{deliv_sha}")
-                    elif outcome.get("ok") is False:
-                        rec["waiting"] = True
-                    observed_reqs.add(req_key)
-
-    # 检查存在 request.json 但缺失 publication.json 且非明确免稿的有义务请求（标为未核，不得被其他免稿请求掩盖）
-    for req_dir, (req_key, rdoc) in request_docs.items():
-        if req_key in not_applicable_reqs or req_key in observed_reqs or req_key in unverified_requests:
-            continue
-        if req_dir not in pub_dirs_seen:
-            pol = rdoc.get("policy") if isinstance(rdoc.get("policy"), dict) else {}
-            if pol.get("publication_required") is False:
-                not_applicable_reqs.add(req_key)
-            else:
-                problems.append(f"{req_key} 有请求原件但缺少可核的 publication.json 或调用记录")
-                unverified_requests.add(req_key)
-
-    # 2) 合并原生事件流（phase_execute_request / agent_invoke_start / agent_invoke_end / goal_session_report_received）
+    # 合并原生事件流（phase_execute_request / agent_invoke_start / agent_invoke_end / goal_session_report_received）
     for ev in events or []:
         if not isinstance(ev, dict):
             continue
@@ -3883,16 +3518,8 @@ def _collect_native_request_invocations(run_dir: Path | None, events: list[dict]
         if not inv_id:
             problems.append(f"原生事件 {etype} 缺少 invoke_id，留为缺证")
             continue
-        raw_req = ev.get("request_file") or ev.get("requestFile")
-        req_key = _canon_req_path(raw_req) if isinstance(raw_req, str) and raw_req.strip() else None
-        if not req_key:
-            rid = str(ev.get("run_id") or "").strip()
-            if rid and rid in run_id_conflicts:
-                problems.append(f"原生事件 {etype}（invoke_id={inv_id}）的 run_id={rid} 存在映射冲突，不归属")
-                unverified_requests.add(f"conflicting_run_id:{rid}:{inv_id}")
-                continue
-            if rid and rid in run_id_to_req:
-                req_key = run_id_to_req[rid]
+        raw_req = str(ev.get("request_file") or ev.get("requestFile") or "").strip().replace("\\", "/")
+        req_key = raw_req or owner.get(str(ev.get("run_id") or "").strip())
         if not req_key:
             problems.append(f"原生事件 {etype}（invoke_id={inv_id}）缺少权威 request_file 或 run_id 映射，不按 feature/run 猜测")
             unverified_requests.add(f"unattributed_event:{inv_id}")
@@ -3903,9 +3530,9 @@ def _collect_native_request_invocations(run_dir: Path | None, events: list[dict]
             unverified_requests.add(f"missing_role:{req_key}:{inv_id}")
             continue
         rec = _get_rec(req_key, role, inv_id)
-        observed_reqs.add(req_key)
         sess = ev.get("provider_session_id") or ev.get("providerSessionId")
-        _add_session(rec, sess)
+        if isinstance(sess, str) and sess.strip():
+            rec["sessions"].add(sess.strip())
 
         # 事件级严格去重：完全相同的日志行只计一次，绝不充当 duplicate_deliveries
         sig_payload = {
@@ -3968,8 +3595,15 @@ def _collect_native_request_invocations(run_dir: Path | None, events: list[dict]
             if ev.get("duplicate") is True:
                 _record_delivery(rec, None, explicit_duplicate=True)
 
+    # 事件流里没留下的已采信调用照样列出，角色用宿主回件的写法
+    seen_calls = {(row["request_file"], row["invoke_id"]) for row in records.values()}
+    for req_key, row in adopted:
+        if (req_key, row["invoke_id"]) not in seen_calls:
+            _get_rec(req_key, row["role"], row["invoke_id"]).update(started=True, final_reply=True, sources={"host_activities"})
+
     if not found_any_native_source:
         return None
+    not_applicable_reqs -= {row["request_file"] for row in records.values()}
     has_initial_gaps = bool(problems or unverified_requests)
     if has_initial_gaps and not records and not not_applicable_reqs:
         return {
@@ -4008,7 +3642,7 @@ def _collect_native_request_invocations(run_dir: Path | None, events: list[dict]
             "items": [],
         }
 
-    # 3) 按权威原生接收投影结算每条调用的 accepted_final（无权威投影或无调用关联 -> None，绝不凭 ready 推演）
+    # 每条调用是否已采信只看宿主回件；这张请求没有回件就是未证
     missing_reception_reported: set[str] = set()
     reception_verified_reqs: set[str] = set()
     all_sessions: set[str] = set()
@@ -4020,27 +3654,14 @@ def _collect_native_request_invocations(run_dir: Path | None, events: list[dict]
 
     for row in sorted(records.values(), key=lambda r: (r["request_file"], r["role"], r["invoke_id"])):
         req_key = row["request_file"]
-        recp = receptions.get(req_key)
-        acc_val: bool | None
-        if recp is None:
-            acc_val = None
+        acc_val: bool | None = row["invoke_id"] in accepted[req_key] if req_key in accepted else None
+        if acc_val is None:
             any_acc_unknown = True
             unverified_requests.add(req_key)
             if req_key not in missing_reception_reported:
                 missing_reception_reported.add(req_key)
-                problems.append(f"{req_key} 缺少权威原生接收投影（含调用关联），末版签收记为未证（不从 ready/findings 推演）")
-        elif recp["complete"] is False or recp["required"] is False:
-            acc_val = False
-            reception_verified_reqs.add(req_key)
-        elif not recp["accepted"]:
-            acc_val = None
-            any_acc_unknown = True
-            unverified_requests.add(req_key)
-            if req_key not in missing_reception_reported:
-                missing_reception_reported.add(req_key)
-                problems.append(f"{req_key} 的原生接收投影缺少可核调用关联（accepted_invocations），无法归属至单次调用")
+                problems.append(f"{req_key} 没有宿主的活动回件，哪些调用已采信记为未证")
         else:
-            acc_val = (row["role"], row["invoke_id"]) in recp["accepted"]
             reception_verified_reqs.add(req_key)
 
         all_sessions.update(row["sessions"])

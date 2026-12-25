@@ -1,5 +1,4 @@
 """独立交回复用、坏账恢复和查询隔离。"""
-import hashlib
 import json
 import tempfile
 import unittest
@@ -7,6 +6,7 @@ from unittest import mock
 import run_case
 from pathlib import Path
 
+from ext_workspace import HOST_VERSION, host_data, host_reply, managed_story, use_host_replies
 from test_knowledge_task import consumer
 from test_s03_story_and_svg import DRAFT,invoke
 
@@ -38,13 +38,12 @@ class StoryCommandsRecordUse(unittest.TestCase):
             update("close",ok=False)
             self.assertFalse(ledger.exists())
             self.assertFalse(list(home.rglob(".usage*")))
-            cand1=home/inp1["candidate_path"]
+            cand1=home/inp1["candidates"]["AR/story.md"]
             cand1.write_bytes(cand1.read_bytes().replace("最新余额".encode(),"可用余额".encode(),1))
-            update("apply")
-            results={"AR/story.md":{"sha256":hashlib.sha256(story.read_bytes()).hexdigest()}}
-            for invalid in (b"{oops",b"<<<<<<< merge",b'{"schema":0}',b"\xff"):
+            # 账坏了不耽误合入结案，之后每次只重试记账
+            for name,invalid in (("apply",b"{oops"),("close",b"<<<<<<< merge"),("close",b'{"schema":0}'),("close",b"\xff")):
                 ledger.write_bytes(invalid)
-                facts=update("close","--data",json.dumps(results))
+                facts=update(name)
                 self.assertEqual("closed",facts["status"])
                 self.assertFalse(facts["usage"]["recorded"])
                 self.assertEqual(invalid,ledger.read_bytes())
@@ -59,7 +58,7 @@ class StoryCommandsRecordUse(unittest.TestCase):
             nodes=json.loads(first)["requirements"]
             self.assertEqual(old["requirements"]["AR7-20260909T123456.123Z"],nodes["AR7-20260909T123456.123Z"])
             self.assertEqual(1,nodes[key]["steps"]["story update"]["rounds"])
-            self.assertEqual("3.1.0",nodes[key]["fw"])
+            self.assertEqual(HOST_VERSION,nodes[key]["fw"])
             self.assertIsNone(nodes[key]["agent"])
             self.assertIsNone(nodes[key]["model"])
             self.assertTrue(use["warnings"])
@@ -68,11 +67,9 @@ class StoryCommandsRecordUse(unittest.TestCase):
             self.assertEqual(first,ledger.read_bytes())
             self.assertEqual(b"later manual work",story.read_bytes())
             inp2=update("inputs","--request","补正文",uid="two")
-            cand2=home/inp2["candidate_path"]
+            cand2=home/inp2["candidates"]["AR/story.md"]
             cand2.write_bytes(DRAFT.encode())
-            update("apply",uid="two")
-            results["AR/story.md"]["sha256"]=hashlib.sha256(story.read_bytes()).hexdigest()
-            update("close","--data",json.dumps(results),uid="two")
+            self.assertTrue(update("apply",uid="two")["usage"]["recorded"])
             self.assertFalse(update("close")["usage"]["changed"])
             with mock.patch.object(run_case,"REPO_ROOT",root):
                 self.assertEqual(["one","two"],run_case.update_round("T1")["closed"])
@@ -96,11 +93,9 @@ class StoryCommandsRecordUse(unittest.TestCase):
                 def complete(n):
                     inp = call("r"+n,"inputs","--request","补充说明","--data",json.dumps(
                         {"actor":{"agent":"a"+n,"model":"m"+n}}))
-                    cand = root/"doc/features/T1"/inp["candidate_path"]
+                    cand = root/"doc/features/T1"/inp["candidates"]["AR/story.md"]
                     cand.write_bytes(cand.read_bytes()+n.encode())
-                    call("r"+n,"apply")
-                    return call("r"+n,"close","--data",json.dumps(
-                        {"AR/story.md":{"sha256":hashlib.sha256(story.read_bytes()).hexdigest()}}))
+                    return call("r"+n,"apply")
                 ledger.write_bytes(b"{broken")
                 first=complete("1")
                 self.assertFalse(first["usage"]["recorded"])
@@ -131,129 +126,65 @@ class StoryCommandsRecordUse(unittest.TestCase):
                     self.assertEqual(ledger.read_bytes(),settled)
                 self.assertEqual(story.read_bytes(),original)
 
-    def test_s14_direct_publication_finalize_reuse_revision_and_unreviewed_guard(self):
-        import os, subprocess
-        from ext_workspace import git_init_excluding_framework
+    def test_a_signed_story_is_settled_once_per_accepted_call(self):
+        """直办成文与独审各记一次；身份沿用输出根里的旧时刻，需求行不变；只交预览时宿主没有列出活动，账本不动。"""
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp) / "proj"
+            root = Path(tmp)
             consumer(root)
-            git_init_excluding_framework(root)
-            harness = root / "framework" / "harness"
-            ts_reg = str(harness / "node_modules" / "ts-node" / "register" / "transpile-only")
-            en = subprocess.run(
-                ["node", "-r", ts_reg, str(harness / "scripts" / "extension.ts"),
-                 "enable", "--project-root", str(root), "--ability", "devops", "--binding", "story-policy"],
-                cwd=str(harness), capture_output=True, text=True, encoding="utf8", timeout=60,
-            )
-            self.assertEqual(0, en.returncode, en.stdout + en.stderr)
-            home = Path(tmp) / "host"
-            session = home / "projects" / "offline.jsonl"
-            session.parent.mkdir(parents=True)
-            msgs = [
-                ("u_local", "按特别简单流程处理 AR-S14-PUB，只需本地交付业务 Story，不要归档。"),
-                ("u_exempt", "按特别简单流程修复 local-exempt 按钮文案，不要写 Story。"),
-            ]
-            session.write_text(
-                "\n".join(json.dumps({
-                    "type": "user", "uuid": uid, "sessionId": "offline", "cwd": str(root),
-                    "timestamp": "2026-12-01T12:00:00Z", "message": {"role": "user", "content": text},
-                }, ensure_ascii=False) for uid, text in msgs) + "\n",
-                encoding="utf8",
-            )
-            env = {**os.environ, "CLAUDE_CONFIG_DIR": str(home)}
-            # 1) 本地稿即止（已过原生独立审读）→ usage --finalize --request-file 记入 story 与 review
-            script = r"""
-              const auto = utils('automatic-request');
-              const pub = utils('design-publication');
-              const wb = utils('phase-write-boundary');
-              const cfg = JSON.parse(args[0]);
-              (async () => {
-                const prep = await auto.prepareDesignRequestWithSource({
-                  projectRoot, frameworkRoot, blueprintId: 'AR-S14-PUB',
-                  sessionRef: cfg.session + '#u_local', fixedScale: 'trivial',
-                  designIntent: { user_id: 'u_local', publication: 'local' },
-                });
-                const rf = path.relative(projectRoot, prep.requestFile).split(path.sep).join('/');
-                const rt = path.join(projectRoot, 'doc', 'reports', 'rt-s14');
-                const makeInv = (role, output, guard) => {
-                  const id = `${role}-1`;
-                  const rdir = path.join(rt, 'phases', role, id); fs.mkdirSync(rdir, { recursive: true });
-                  const rep = path.join(rdir, 'report.md'); fs.writeFileSync(rep, output, 'utf8');
-                  return {
-                    ok: true, started: true, output, invokeId: id, providerSessionId: `sess-${role}`,
-                    reportRef: path.relative(projectRoot, rep).split(path.sep).join('/'),
-                    preSnapshot: guard.pre, postSnapshot: wb.capturePhaseInvocationSnapshot(guard.resolution, guard.options),
-                  };
-                };
-                let docRelS14 = null;
-                const author = async (_i, guard) => {
-                  docRelS14 = guard.storyScope.document;
-                  const storyFile = path.resolve(projectRoot, docRelS14);
-                  fs.mkdirSync(path.dirname(storyFile), { recursive: true });
-                  fs.writeFileSync(storyFile, cfg.draft, 'utf8');
-                  return makeInv('design-publication-author', JSON.stringify({ status: 'ready', document: docRelS14, resources: [], editor_sources: [], view_paths: [] }), guard);
-                };
-                const verifier = async (_i, guard) => makeInv('design-publication-verifier', JSON.stringify({
-                  status: 'ready', findings: [],
-                  observations: [{ subject: docRelS14 + '#mermaid-1', basis: 'source', evidence: [docRelS14 + '#mermaid-1'], finding: '核对内联 Mermaid 流程源与正文一致；无显示要求，未实看渲染画面。' }],
-                }), guard);
-                const res = await pub.deliverDesignPublication({ projectRoot, frameworkRoot, blueprintId: 'AR-S14-PUB', requestFile: rf }, 'direct', author, rt, verifier);
+            request = "doc/reports/request/AR-PUB/component-design/request.json"
+            story = root / "work/deep/AR/story.md"
+            story.parent.mkdir(parents=True)
+            story.write_text(DRAFT, encoding="utf8")
+            (root / "work/deep/.usage-id").write_text("20261130T080000.000Z\n", encoding="utf8")
+            sha = managed_story(root, "AR-PUB", story, request_file=request)["publication"]["document"]["sha256"]
+            ledger = root / "doc/usage.json"
 
-                // 同时准备一份无需成文（required=false）的本地小请求
-                const prepEx = await auto.prepareDesignRequestWithSource({
-                  projectRoot, frameworkRoot, blueprintId: 'local-exempt',
-                  sessionRef: cfg.session + '#u_exempt', fixedScale: 'trivial',
-                  designIntent: { user_id: 'u_exempt', publication: 'none' },
-                });
-                const rfEx = path.relative(projectRoot, prepEx.requestFile).split(path.sep).join('/');
-                await pub.prepareDesignPublication({ projectRoot, frameworkRoot, blueprintId: 'local-exempt', requestFile: rfEx });
-                console.log(JSON.stringify({ res, rf, rfEx }));
-              })();
-            """
-            run_js = subprocess.run(
-                ["node", "-r", "ts-node/register/transpile-only", "-e",
-                 "const [projectRoot, ...args] = process.argv.slice(1);"
-                 "const frameworkRoot = projectRoot + '/framework';"
-                 "const fs = require('node:fs'), path = require('node:path');"
-                 "const utils = name => require('./scripts/utils/' + name + '.ts');\n" + script,
-                 str(root), json.dumps({"session": str(session), "draft": DRAFT})],
-                cwd=str(harness), env=env, capture_output=True, text=True, encoding="utf8", timeout=80,
-            )
-            self.assertEqual(0, run_js.returncode, run_js.stdout + run_js.stderr)
-            info = json.loads(run_js.stdout.strip().splitlines()[-1])
-            self.assertEqual("local", info["res"]["status"], info)
+            def settle(rows, ok=True):
+                use_host_replies(root, activities=[{"when": {}, "reply": host_reply("activities", feature="AR-PUB", request_file=request, created_at="2026-12-01T12:00:00Z", activities=rows)}])
+                return invoke(root, "usage", "--finalize", "--request-file", request, ok=ok)
 
-            # 首次结算写入 story 与 review
-            from test_s03_story_and_svg import CLI
-            fin1 = subprocess.run(
-                ["node", CLI, "usage", "--finalize", "--request-file", info["rf"], "--json"],
-                cwd=root, env=env, capture_output=True, text=True, encoding="utf8", timeout=60,
-            )
-            self.assertEqual(0, fin1.returncode, fin1.stdout + fin1.stderr)
-            out1 = json.loads(fin1.stdout)
-            self.assertTrue(out1["recorded"] and out1["changed"])
-            ledger = json.loads((root / "doc/usage.json").read_text(encoding="utf8"))
-            steps = ledger["requirements"][out1["key"]]["steps"]
-            self.assertIn("story", steps)
-            self.assertIn("review", steps)
+            preview = settle([], ok=False)
+            self.assertEqual("completion_evidence_unavailable", preview["reason"])
+            self.assertFalse(ledger.exists())
+            call = lambda role, who, start, end: host_data("activity", feature="AR-PUB", role=role, subject_ref=sha, invoke_id=who,
+                                                           started_at=f"2026-12-01T12:{start}:00Z", ended_at=f"2026-12-01T12:{end}:00Z")
+            author, review = call("publication_author", "p1", "01", "03"), call("publication_review", "p2", "03", "04")
+            done = settle([author, review])
+            self.assertEqual("AR-PUB-20261130T080000.000Z", done["key"])
+            steps = lambda: json.loads(ledger.read_text(encoding="utf8"))["requirements"][done["key"]]["steps"]
+            self.assertEqual({"story": {"spent": 120}, "review": {"spent": 60}}, steps())
+            before = ledger.read_bytes()
+            self.assertFalse(settle([author, review])["changed"])
+            nameless = settle([author, {**review, "invoke_id": None}])
+            self.assertFalse(nameless["changed"])
+            self.assertTrue(any("publication_review" in s for s in nameless["missing_identity"]), nameless)
+            self.assertEqual(before, ledger.read_bytes())
+            # 两处都有身份：新记录归主体目录，旧目录里确认过的、写完账却没来得及确认的都不再记
+            home, old = root / "doc/features/AR-PUB", root / "work/deep/AR/story-src/usage-pending.json"
+            mine = home / "AR/story-src/usage-pending.json"
+            (home / ".usage-id").write_text("20261130T090000.000Z\n", encoding="utf8")
+            old.parent.mkdir(parents=True, exist_ok=True)
+            old.write_text(json.dumps({"schema": 1, "key": done["key"], "confirmed_ids": ["invoke:p1"], "last_completed_at": None,
+                                       "pending": {"had_node": True, "before_steps": {}, "after_steps": steps(), "new_ids": ["invoke:p2"]}}), encoding="utf8")
+            mine.unlink()
+            self.assertEqual([], settle([author, review])["added"])
+            self.assertEqual(before, ledger.read_bytes())
+            moved = settle([author, review, call("publication_review", "p3", "05", "06")])
+            self.assertEqual(("AR-PUB-20261130T090000.000Z", ["invoke:p3"]), (moved["key"], [row["id"] for row in moved["added"]]))
+            self.assertEqual({"story": {"spent": 120}, "review": {"spent": 60}}, steps(), "旧行保持原样")
+            # 工程改动没有完成事实时，成文照记，缺的那一项写明
+            self.assertEqual("completion_evidence_unavailable", done["unrecorded_work"]["reason"])
 
-            # 复用同一稿件再次结算：零增量
-            before_bytes = (root / "doc/usage.json").read_bytes()
-            fin2 = subprocess.run(
-                ["node", CLI, "usage", "--finalize", "--request-file", info["rf"], "--json"],
-                cwd=root, env=env, capture_output=True, text=True, encoding="utf8", timeout=60,
-            )
-            self.assertEqual(0, fin2.returncode, fin2.stdout + fin2.stderr)
-            self.assertFalse(json.loads(fin2.stdout)["changed"])
-            self.assertEqual(before_bytes, (root / "doc/usage.json").read_bytes())
-
-            # required=false 请求：跳过不写账
-            fin_ex = subprocess.run(
-                ["node", CLI, "usage", "--finalize", "--request-file", info["rfEx"], "--json"],
-                cwd=root, env=env, capture_output=True, text=True, encoding="utf8", timeout=60,
-            )
-            self.assertEqual(0, fin_ex.returncode, fin_ex.stdout + fin_ex.stderr)
-            out_ex = json.loads(fin_ex.stdout)
-            self.assertFalse(out_ex["changed"])
-            self.assertEqual("not_required", out_ex["skipped"])
-            self.assertEqual(before_bytes, (root / "doc/usage.json").read_bytes())
+            # 只核收已有的稿：没有人写稿也没有施工，不算漏记；为核收做的独审是真的工作，记一次，重复核收不再记
+            before = ledger.read_bytes()
+            managed_story(root, "AR-PUB", story, request_file=request, request={"target": "publication"})
+            read_only = {**author, "role": "publication_receipt"}
+            empty = settle([read_only], ok=False)
+            self.assertEqual(("receipt_only", False), (empty["reason"], empty["changed"]), empty)
+            self.assertNotIn("unrecorded", str(empty))
+            self.assertNotIn("missing_identity", str(empty))
+            self.assertEqual(before, ledger.read_bytes())
+            taken = settle([read_only, call("publication_review", "p4", "07", "08")])
+            self.assertEqual((["invoke:p4"], False, False), ([row["id"] for row in taken["added"]], "unrecorded_work" in taken, "missing_identity" in taken), taken)
+            self.assertEqual({"review": {"spent": 120}}, json.loads(ledger.read_text(encoding="utf8"))["requirements"][moved["key"]]["steps"])
+            self.assertFalse(settle([read_only, call("publication_review", "p4", "07", "08")])["changed"])

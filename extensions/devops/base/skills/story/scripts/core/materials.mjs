@@ -9,14 +9,12 @@ import {
   resolveAuthorizedPath, sha256Hex,
 } from '../../../../hooks/shared/paths.mjs';
 import {
-  CLASSES, DIRECT, DRAFT_CLS, GEN_MARK, IMG_EXTS, MD_EXTS, MaterialError, SYS_ROLES,
-  cmpStr, computeMaterialBasisFromDoc, demote, derivedName, fileDigest, isLocalRef, isTextUtf8,
-  keptPath, nowIso, posix, readMaterialManifest, readPath, relinkMd, reroot, runDocxSvg,
-  safeLabel, scanInbox, storedName, writeOnce,
+  buildInventory, CLASSES, DIRECT, DRAFT_CLS, droppedImages, entryKey, GEN_MARK, IMG_EXTS, itemKey, MD_EXTS, MaterialError, SYS_ROLES,
+  cmpStr, computeMaterialBasisFromDoc, demote, derivedName, fileDigest, isTextUtf8,
+  describeInventory, inventoryDigest, keptPath, nowIso, posix, readMaterialManifest, readPath, relinkMd, reroot, runDocxSvg,
+  safeLabel, scanInbox, storedName, usedByDefault, writeOnce,
 } from './material-inventory.mjs';
-import {
-  findMatchingBatchReceipts, parseSessionUserId, readVerifiedBatchReceipt,
-} from './material-batch.mjs';
+import { readVerifiedBatchReceipt } from './material-batch.mjs';
 
 function uniqueLabel(items, id, base, planned) {
   const existing = items.find(it => it.id === id);
@@ -92,9 +90,16 @@ function saveMeetingVersion(featureDir, srcPath, key, { preConverted = null } = 
   return { folderRel, sha, rawRel: `${folderRel}/raw.md`, rawSha, origRel: `${folderRel}/original.docx`, assets, reused: false };
 }
 
+/** 合并阅读稿。有选用记录时只收用作工程依据的件、用选定的那一版，独立整理没有选用记录，收全部件。 */
 function writeCombinedDrafts(featureDir, manifest) {
   const groups = new Map(), inbox = path.join(featureDir, 'inbox');
-  for (const it of manifest.items) {
+  const chosen = manifest.notes?.source_selection?.selected_items;
+  const engineering = chosen && new Map(chosen.filter(s => s.usage === 'engineering').map(s => [entryKey(s), s]));
+  // 按选用的那一版取，登记了新版本也不顶替；那一版找不到就不收，不拿别的版本凑
+  const versionOf = (it, s) => [it, ...(it.history ?? []).toReversed()].find(v => v.source?.sha256 === s.original_sha256 && (v.reading?.sha256 ?? null) === (s.reading_sha256 ?? null));
+  for (const now of manifest.items) {
+    const pick = engineering?.get(itemKey(now)), it = engineering ? pick && versionOf(now, pick) : now;
+    if (!it) continue;
     if (!['system', 'local'].includes(it.kind) || !it.reading?.path) continue;
     const tgt = it.class === 'AR' ? (it.kind === 'system' ? 'AR/design.md' : 'AR/story-src/upstream.md') : ({ RR: 'RR/prd.md', SR: 'SR/design.md', UX: 'assets/ux/README.md' }[it.class] ?? null);
     if (!tgt || (it.kind === 'local' && !fs.existsSync(path.join(inbox, ...(it.source?.inbox_path ?? '').split('/'))))) continue;
@@ -105,7 +110,14 @@ function writeCombinedDrafts(featureDir, manifest) {
     if (!groups.has(tgt)) groups.set(tgt, []);
     groups.get(tgt).push({ sort: `${it.kind === 'system' ? 0 : 1}:${title}`, title, body, comp: `${it.id}@${it.version}` });
   }
-  const written = [], held = [], heldDetails = [];
+  const written = [], held = [], heldDetails = [], removed = [];
+  // 来源都不用了的合并稿一并撤掉，各版仍在 .backups。人改过的不动
+  for (const [tgt, d] of Object.entries(manifest.drafts)) {
+    const file = path.join(featureDir, ...tgt.split('/'));
+    if (groups.has(tgt) || !d.versions?.length || fileDigest(file) !== d.versions.at(-1).current_sha256) continue;
+    fs.rmSync(file);
+    removed.push(tgt);
+  }
   for (const [tgt, list] of [...groups.entries()].sort((a, b) => cmpStr(a[0], b[0]))) {
     list.sort((a, b) => cmpStr(a.sort, b.sort));
     const text = `${[GEN_MARK, '', ...list.flatMap(x => [`## ${x.title}`, '', demote(x.body.trim(), 2), ''])].join('\n').trimEnd()}\n`;
@@ -136,672 +148,433 @@ function writeCombinedDrafts(featureDir, manifest) {
     manifest.drafts[tgt] = { versions: [...prevList, { version: ver, current_sha256: sha, readable: { path: stable, sha256: sha256Hex(proj) }, components: comps, generated_at: nowIso() }] };
     for (const it of manifest.items) if (comps.includes(`${it.id}@${it.version}`)) it.adopted = { ...(it.adopted ?? {}), draft: tgt, stable_draft: stable, stable_sha256: sha256Hex(proj) };
   }
-  return { written, held, heldDetails };
+  return { written, held, heldDetails, removed };
 }
 
-function missingMdImageProblems(key, full, keyMap, manifestItems) {
-  const knownInbox = new Set(manifestItems.map(it => it.source?.inbox_path).filter(Boolean));
-  const problems = [], text = fs.readFileSync(full, 'utf-8'), baseDir = path.posix.dirname(key);
-  for (const line of text.split(/\r?\n/)) {
-    for (const { target, image } of markdownLinks(line).links) {
-      if (!image || !isLocalRef(target)) continue;
-      const cut = target.search(/[?#]/);
-      let raw;
-      try { raw = decodeURIComponent(cut >= 0 ? target.slice(0, cut) : target); } catch { continue; }
-      if (!raw) continue;
-      const relKey = path.posix.normalize(path.posix.join(baseDir, raw));
-      if (relKey.startsWith('..') || (!keyMap.has(relKey) && !knownInbox.has(relKey))) {
-        problems.push(`「${key}」引用了收件箱不存在的本地图片：${raw}`);
-      }
-    }
+const USAGES = new Set(['engineering', 'publication_only', 'images_only', 'excluded']);
+
+/** 点名的后到件：`{ path, selected, quote }`。选用的必须带用户原话里的一段。返回来源键到取舍。 */
+function arrivedItems(inv, rows, excerpt, problems) {
+  const out = new Map();
+  for (const row of rows ?? []) {
+    const spec = posix(String(row?.path ?? '').trim()), hits = inv.items.filter(i => [i.key, i.path].includes(spec));
+    if (hits.length !== 1) { problems.push(`--data.arrived「${spec}」${hits.length ? '对得上多件，请用盘点里的 key' : '不在本单盘点里'}`); continue; }
+    if (row.selected && !row.quote) problems.push(`--data.arrived「${hits[0].key}」要选用，请在 quote 引用户原话里的一段`);
+    else if (row.quote && excerpt !== null && !excerpt.includes(row.quote)) problems.push(`--data.arrived「${hits[0].key}」引的「${row.quote}」不在本次核到的原话里`);
+    out.set(hits[0].key, { selected: row.selected === true, quote: row.quote ?? null });
   }
-  return problems;
+  return out;
 }
 
-const VALID_USAGES = new Set(['engineering', 'publication_only', 'images_only', 'excluded']);
+/** 一种来源写法对得上盘点里的哪几件：来源键、相对路径、单号都认。 */
+function itemsNamed(inv, raw) {
+  const spec = posix(String(raw ?? '').trim()), exact = inv.items.filter(i => i.key === spec);
+  if (exact.length) return exact;
+  const [, scope, bare] = /^(?:(system|receipt|local|direct):)?(?:inbox\/)?(.*)$/.exec(spec);
+  const origin = { system: 'system', receipt: 'system', local: 'inbox', direct: 'direct' }[scope];
+  return inv.items.filter(i => (!origin || i.origin === origin)
+    && (i.path === bare || (i.origin === 'system' && [i.ticket, `${i.class}:${i.ticket}`].includes(bare))));
+}
+/** 之前登记过、现在不在盘点里的件。 */
+const goneNamed = (inv, raw) => inv.missing.find(m => m.key && [m.key, m.key.replace(/^\w+:/, '')].includes(posix(raw)));
 
-function resolveSelectionAssembly(projectRoot, feature, featureDir, { selectionData = null, sessionRef: cliSessionRef = null, receiptPath: cliReceiptPath = null }, keyMap, receipts, classify, problems) {
-  const hasSelectionIntent = Boolean(selectionData || cliSessionRef || cliReceiptPath);
-  if (!hasSelectionIntent) return null;
-  if (selectionData !== null && (typeof selectionData !== 'object' || Array.isArray(selectionData))) {
-    problems.push('--data 选择参数必须是 JSON 对象');
+/**
+ * 能不能把核到的这句话写成选择。宿主只证明用户说过它，`confirm` 才是模型读过原话后认定范围已定。
+ * 答复只管提问时那份盘点：去掉点名的后到件再比摘要，对不上就不写。那份盘点找不回时，只认原话点过名的件。
+ * 件数只用来发现拿错，对得上也不证明是同一批。用户没被问就主动说的更正，也只改原话点到的件，本次委托里已选定的其余照旧。
+ */
+function judgeChoice(inv, choice, arrived, data, prior) {
+  const { status, data: said, reason, issues } = choice;
+  if (status !== 'ok') return { status, applied: false, reason, ...(issues ? { issues } : {}) };
+  const rest = inv.items.filter(i => !arrived.has(i.key));
+  const changed = choice.shown ? inventoryDigest(inv.feature, rest) !== choice.shown : null;
+  const out = { status, applied: false, excerpt: said.excerpt ?? null, changed_since_question: changed };
+  if (!choice.confirm) return { ...out, recovery: '范围尚未确定。请用一句新的问句等待用户的最终答复，按新问句核实并带 --confirm。' };
+  const keep = Boolean(prior?.basis) && prior.origin_ref === said.origin_ref, amend = said.basis === 'statement' && keep;
+  if (changed === null || amend) {
+    const quoted = row => Boolean(row?.quote && said.excerpt?.includes(row.quote));
+    const named = [...(data.arrived ?? []), ...(data.excluded ?? []), ...(data.items ?? data.overrides ?? [])], pictures = data.image_decisions ?? [];
+    const only = new Set(named.filter(quoted).flatMap((row) => { const gone = goneNamed(inv, row.path), hits = itemsNamed(inv, row.path); return gone ? [gone.key] : hits.length === 1 ? [hits[0].key] : []; }));
+    const images = pictures.filter(quoted), silent = [...named, ...pictures].filter(row => !quoted(row)).map(row => row?.path ?? row);
+    const rest = { ...out, ...(silent.length ? { not_applied: silent } : {}) };
+    if (only.size || images.length) return { ...rest, applied: true, only, images, keep, recovery: `${amend ? '' : '没有提问时的盘点摘要，'}只写入原话点过名的件，本次委托里已选定的照旧。其余见 unselected，只就它们问一句。` };
+    return { ...rest, recovery: amend ? '主动更正只改原话点到的件。请在差异里逐件写明，每件用 quote 引他原话里的一段。'
+      : choice.question ? '请从提问那次的回件取回 --shown-inventory 重跑，不重新提问。确实找不回时，在差异里逐件点名并用 quote 引用户原话。'
+        : '请带上刚核对过的那份盘点的 --shown-inventory 重跑，不重新提问。' };
+  }
+  if (changed) return { ...out, recovery: '提问以后材料变了。后到的件在 arrived 里点名并写明用不用，原有的件换过或撤走时只就它问一句，其他件的答复继续有效。' };
+  const told = /现有 (\d+) 份材料/.exec(said.question_excerpt ?? choice.question ?? '')?.[1];
+  // 提问以后按答复排除或点用过的件，会让现在的件数与问句不同，两头之间都算同一次
+  const counts = [rest, rest.map(i => ({ ...i, state: i.state === 'excluded' ? 'imported' : i.state, usage: null, previous_usage: null }))].map(items => describeInventory({ ...inv, items }).count);
+  if (told && (told < Math.min(...counts) || told > Math.max(...counts))) return { ...out, recovery: '问句里的件数和这份盘点对不上，问句与摘要不是同一次的。请用提问那次回件里的参数重跑。' };
+  return { ...out, applied: true };
+}
+
+/**
+ * 把模型给的差异落到盘点的每一件上：用不用、给谁用、是什么。
+ * 没提到的件沿用上次对同一字节的取舍，换过版的沿用上一版的用途，再按默认。`arrived` 是点名的后到件。
+ * 给了 `only` 时别的件一律不动，不选也不排除：`kept` 是上次核过的选用记录，其中的取舍由 `selectionRecord` 原样留下。
+ * 返回按来源键的 `chosen`、`excluded`、`classes` 和没选用的件。
+ */
+function decideSelection(inv, data, problems, arrived, only = null, kept = null) {
+  const chosen = new Map(), excluded = new Map(), classes = new Map(), unselected = [];
+  const find = (raw, wantSha, label) => {
+    const spec = posix(String(raw ?? '').trim()), hits = itemsNamed(inv, raw);
+    if (hits.length === 1 && wantSha && wantSha !== hits[0].sha256) {
+      problems.push(`${label}「${spec}」摘要与当前原件不一致（原件已变更，请重新确认）`);
+      return null;
+    }
+    if (hits.length === 1) return hits[0];
+    problems.push(hits.length
+      ? `${label}「${spec}」对得上多件，请使用明确来源键 ${hits.map(i => i.key).join(' 或 ')}`
+      : `${label}「${spec}」不在本单盘点里，请按 status 返回的 key 指明`);
     return null;
-  }
-  const data = selectionData ?? {};
-  const sessionRef = String(cliSessionRef ?? data.session_ref ?? '').trim();
-  const derivedUserId = parseSessionUserId(sessionRef);
-  const explicitUserId = typeof data.user_id === 'string' && data.user_id.trim() ? data.user_id.trim() : '';
-  const userId = derivedUserId || explicitUserId;
-  const locator = typeof data.locator === 'string' && data.locator.trim() ? data.locator.trim() : feature;
-  if (!sessionRef || !userId) {
-    problems.push('本轮来源确认缺少真实起始消息的 --session-ref（须含 #<消息ID>）');
-  } else if (derivedUserId && explicitUserId && derivedUserId !== explicitUserId) {
-    problems.push(`--data.user_id（${explicitUserId}）与起始引用解析的消息 ID（${derivedUserId}）不一致`);
-  }
-  if (!locator.startsWith('local:') && locator !== feature) {
-    problems.push(`来源确认单号（${locator}）与当前单号（${feature}）不符`);
-  }
-
-  let verifiedReceipt = null;
-  const explicitRec = String(cliReceiptPath ?? data.receipt ?? '').trim();
-  if (explicitRec) {
-    const checked = readVerifiedBatchReceipt(projectRoot, featureDir, feature, explicitRec, { expectedSessionRef: sessionRef || null });
-    if (!checked.ok) problems.push(checked.error);
-    else verifiedReceipt = checked.receipt;
-  } else if (sessionRef) {
-    const found = findMatchingBatchReceipts(projectRoot, featureDir, feature, sessionRef);
-    if (found.matches.length === 1) {
-      verifiedReceipt = found.matches[0];
-    } else if (found.matches.length > 1) {
-      problems.push(`起始引用匹配到多份本单系统回执（${found.matches.map(m => m.project_path).join('、')}），请显式传入 --receipt`);
-    } else if (found.invalid.length) {
-      problems.push(`匹配的系统回执不可用：${found.invalid.map(i => `${i.path}（${i.reason}）`).join('；')}`);
-    }
-  }
-
-  const receiptKeyOf = (it) => (it?.role && it?.ticket ? `system:${it.role}:${it.ticket}` : `system:${it?.origin ?? ''}`);
-  const matchReceiptItems = (spec) => (verifiedReceipt?.items ?? []).filter(it =>
-    it.origin === spec || it.original_path === spec || `${it.role}:${it.ticket}` === spec || it.ticket === spec);
-
-  const resolveEntrySource = (rawKey, wantSha = null) => {
-    const raw = posix(String(rawKey ?? '').trim());
-    if (!raw) return { error: '包含空路径' };
-    if (raw.startsWith('local:')) {
-      const localKey = raw.slice('local:'.length).replace(/^inbox\//, '');
-      const full = keyMap.get(localKey);
-      if (!full) return { error: `引用的本地来源不在当前单收件箱内：${raw}` };
-      const actualSha = sha256Hex(fs.readFileSync(full));
-      if (wantSha && wantSha !== actualSha) return { error: `「${raw}」摘要与当前收件箱原件不一致（原件已变更，请重新确认）` };
-      return { kind: 'local', id: `local:${localKey}`, key: localKey, sha256: actualSha, from_receipt: false, receipt_item: null };
-    }
-    if (raw.startsWith('system:') || raw.startsWith('receipt:')) {
-      const stripped = raw.replace(/^(?:system|receipt):/, '');
-      const matches = matchReceiptItems(stripped);
-      if (!matches.length) return { error: `引用的系统来源不在已核回执内：${raw}` };
-      if (matches.length > 1) {
-        return { error: `系统来源「${raw}」匹配到多项（${matches.map(receiptKeyOf).join('、')}），请使用明确来源键` };
-      }
-      const recMatch = matches[0];
-      if (wantSha && wantSha !== recMatch.original_sha256) return { error: `「${raw}」摘要与已核系统回执不一致` };
-      return { kind: 'system', id: receiptKeyOf(recMatch), key: recMatch.origin, sha256: recMatch.original_sha256, from_receipt: true, receipt_item: recMatch };
-    }
-    const key = raw.replace(/^inbox\//, '');
-    const full = keyMap.get(key);
-    const recMatches = matchReceiptItems(key);
-    if (full && recMatches.length) {
-      const sysHints = recMatches.map(receiptKeyOf).join('、');
-      return { error: `存在同名本地件与系统回执件「${key}」，请使用明确来源键 local:${key} 或 ${sysHints}` };
-    }
-    if (full) {
-      const actualSha = sha256Hex(fs.readFileSync(full));
-      if (wantSha && wantSha !== actualSha) return { error: `「${key}」摘要与当前收件箱原件不一致（原件已变更，请重新确认）` };
-      return { kind: 'local', id: `local:${key}`, key, sha256: actualSha, from_receipt: false, receipt_item: null };
-    }
-    if (recMatches.length === 1) {
-      const recMatch = recMatches[0];
-      if (wantSha && wantSha !== recMatch.original_sha256) return { error: `「${key}」摘要与已核系统回执不一致` };
-      return { kind: 'system', id: receiptKeyOf(recMatch), key: recMatch.origin, sha256: recMatch.original_sha256, from_receipt: true, receipt_item: recMatch };
-    }
-    if (recMatches.length > 1) {
-      return { error: `来源「${key}」匹配到多项系统回执（${recMatches.map(receiptKeyOf).join('、')}），请使用明确来源键` };
-    }
-    return { error: `引用的来源不在当前单收件箱或已核系统回执内：${raw}`, not_found: true };
   };
-
-  // 解析显式排除列表（按明确来源身份键区分本地与系统同名件）
-  const excludedMap = new Map();
-  const excludedSlot = (kind, key) => `${kind === 'system' ? 'system' : 'local'}:${key}`;
-  const recordExcluded = (rawEntry, fallbackReason = '本轮明确排除') => {
-    const rawKey = typeof rawEntry === 'string' ? rawEntry : rawEntry?.path;
-    const trimmed = posix(String(rawKey ?? '').trim());
-    if (!trimmed) return;
-    const wantSha = typeof rawEntry === 'object' && rawEntry?.sha256 ? String(rawEntry.sha256) : null;
-    const reason = (typeof rawEntry === 'object' && rawEntry?.reason) ? String(rawEntry.reason) : fallbackReason;
-    const resolved = resolveEntrySource(trimmed, wantSha);
-    if (resolved.error) {
-      if (!resolved.not_found) {
-        problems.push(`排除项 ${resolved.error}`);
-        return;
-      }
-      const fallbackKey = trimmed.replace(/^(?:local:|system:|receipt:)/, '').replace(/^inbox\//, '');
-      const fallbackKind = trimmed.startsWith('system:') || trimmed.startsWith('receipt:') ? 'system' : 'local';
-      excludedMap.set(excludedSlot(fallbackKind, fallbackKey), {
-        kind: fallbackKind,
-        id: `${fallbackKind}:${fallbackKey}`,
-        path: fallbackKey,
-        sha256: wantSha,
-        reason,
-      });
+  const drop = (i, reason) => {
+    chosen.delete(i.key);
+    excluded.set(i.key, { key: i.key, sha256: i.sha256, reason: reason ?? '本轮明确排除', ...(i.assets ? { assets: i.assets } : {}) });
+  };
+  const apply = (entry, label) => {
+    const row = typeof entry === 'string' ? { path: entry } : entry ?? {};
+    const usages = [row.usages ?? row.usage ?? 'engineering'].flat().map(u => String(u ?? '').trim());
+    const i = find(row.path, row.sha256, label);
+    if (!i) return;
+    if (!usages.length || usages.some(u => !USAGES.has(u))) { problems.push(`${label}「${i.key}」用途非法：${usages.join('、')}`); return; }
+    if (row.class) {
+      if (i.origin !== 'direct' || DIRECT[i.path]) problems.push(`${label}「${i.key}」的类别${i.origin === 'direct' ? '由所在位置决定' : i.origin === 'inbox' ? '写在 inbox/.classify.json' : '取自系统回执'}，不在这里改`);
+      else if (!CLASSES.includes(row.class)) problems.push(`${label}「${i.key}」类别「${row.class}」非法（${CLASSES.join('/')}）`);
+      else classes.set(i.key, row.class);
+    }
+    if (usages.includes('excluded')) { drop(i, row.reason); return; }
+    if (i.state === 'unknown') { problems.push(`${label}「${i.key}」读不了（${i.reason}），不能选用`); return; }
+    const outcast = (i.edited_from ?? []).filter(k => inv.items.some(o => o.key === k && (o.state === 'excluded' || excluded.has(k))));
+    if (outcast.length && !row.reason) {
+      problems.push(`${label}「${i.key}」由已排除的 ${outcast.join('、')} 合成，用户点名用这份改稿时请在 reason 写明原话`);
       return;
     }
-    excludedMap.set(excludedSlot(resolved.kind, resolved.key), {
-      kind: resolved.kind,
-      id: resolved.id,
-      path: resolved.key,
-      sha256: resolved.sha256,
-      reason,
-      ...(resolved.from_receipt ? { from_receipt: true } : {}),
-    });
+    excluded.delete(i.key);
+    chosen.set(i.key, { usages, reason: row.reason ?? null });
   };
-  for (const ex of Array.isArray(data.excluded) ? data.excluded : []) recordExcluded(ex);
 
-  const normalizedSelected = [];
-
-  if (Array.isArray(data.items)) {
-    // 显式全量/指定列表模式（兼容显式 items: [] 全排除，支持同一源拆成多个非冲突用途）
-    const explicitReceiptOrigins = new Set();
-    for (const entry of data.items) {
-      const rawKey = typeof entry === 'string' ? entry : entry?.path;
-      const usageList = Array.isArray(entry?.usages)
-        ? entry.usages.map(u => String(u ?? '').trim()).filter(Boolean)
-        : [typeof entry === 'object' && entry?.usage ? String(entry.usage).trim() : 'engineering'];
-      if (!usageList.length || usageList.some(u => !VALID_USAGES.has(u))) {
-        problems.push(`--data.items[${rawKey}] 用途非法：${usageList.join(',')}`);
-        continue;
-      }
-      const wantSha = typeof entry === 'object' && entry?.sha256 ? String(entry.sha256) : null;
-      const resolved = resolveEntrySource(rawKey, wantSha);
-      if (resolved.error) { problems.push(`--data.items ${resolved.error}`); continue; }
-      if (resolved.from_receipt) explicitReceiptOrigins.add(resolved.key);
-      for (const usage of usageList) {
-        if (usage === 'excluded') {
-          recordExcluded({ path: `${resolved.kind}:${resolved.key}`, sha256: resolved.sha256, reason: entry?.reason ?? '本轮明确排除' });
-          continue;
-        }
-        if (excludedMap.has(excludedSlot(resolved.kind, resolved.key))) continue;
-        normalizedSelected.push({
-          path: resolved.key,
-          sha256: resolved.sha256,
-          usage,
-          reason: entry?.reason ?? null,
-          from_receipt: resolved.from_receipt,
-          receipt_item: resolved.receipt_item,
-        });
-      }
-    }
-    // 若存在已核系统回执且 items 非空：补入未显式列出的未排除系统件（保留全排除 items:[] 语义）
-    if (verifiedReceipt && data.items.length > 0) {
-      for (const recIt of verifiedReceipt.items) {
-        if (explicitReceiptOrigins.has(recIt.origin) || excludedMap.has(excludedSlot('system', recIt.origin))) continue;
-        normalizedSelected.push({
-          path: recIt.origin,
-          sha256: recIt.original_sha256,
-          usage: 'engineering',
-          reason: null,
-          from_receipt: true,
-          receipt_item: recIt,
-        });
-      }
-    }
-  } else {
-    // 默认/差异模式：由脚本从已核系统回执和已归类收件箱自动装配，--data 只表达 overrides / excluded / image_decisions 差异
-    const overrideMap = new Map();
-    const recordOverride = (rawKey, usageList, wantSha, reason, label) => {
-      if (!rawKey || !usageList.length || usageList.some(u => !VALID_USAGES.has(u))) {
-        problems.push(`${label} 条目无效：${rawKey ?? ''}`);
-        return;
-      }
-      const resolved = resolveEntrySource(rawKey, wantSha);
-      if (resolved.error) { problems.push(`${label} ${resolved.error}`); return; }
-      const mapKey = excludedSlot(resolved.kind, resolved.key);
-      overrideMap.set(mapKey, { usages: usageList, reason });
-      if (usageList.includes('excluded')) {
-        recordExcluded({ path: `${resolved.kind}:${resolved.key}`, sha256: resolved.sha256, reason: reason ?? '本轮明确排除' });
-      }
-    };
-    const rawOverrides = Array.isArray(data.overrides) ? data.overrides : [];
-    for (const ov of rawOverrides) {
-      const rawKey = typeof ov === 'string' ? ov : ov?.path;
-      const usageList = Array.isArray(ov?.usages)
-        ? ov.usages.map(u => String(u ?? '').trim()).filter(Boolean)
-        : (typeof ov === 'object' && ov?.usage ? [String(ov.usage).trim()] : []);
-      const wantSha = typeof ov === 'object' && ov?.sha256 ? String(ov.sha256) : null;
-      recordOverride(rawKey, usageList, wantSha, ov?.reason ?? null, '--data.overrides');
-    }
-    if (data.usage_overrides && typeof data.usage_overrides === 'object' && !Array.isArray(data.usage_overrides)) {
-      for (const [rawKey, usageRaw] of Object.entries(data.usage_overrides)) {
-        const usageList = Array.isArray(usageRaw)
-          ? usageRaw.map(u => String(u ?? '').trim()).filter(Boolean)
-          : [String(usageRaw ?? '').trim()];
-        recordOverride(rawKey, usageList, null, null, `--data.usage_overrides[${rawKey}]`);
-      }
-    }
-    // 1) 已核系统回执件
-    for (const recIt of verifiedReceipt?.items ?? []) {
-      const slot = excludedSlot('system', recIt.origin);
-      const ov = overrideMap.get(slot);
-      const usages = ov?.usages ?? ['engineering'];
-      if (excludedMap.has(slot)) continue;
-      for (const usage of usages) {
-        if (usage === 'excluded') continue;
-        normalizedSelected.push({
-          path: recIt.origin,
-          sha256: recIt.original_sha256,
-          usage,
-          reason: ov?.reason ?? null,
-          from_receipt: true,
-          receipt_item: recIt,
-        });
-      }
-    }
-    // 2) 收件箱已核本地/系统文件（未归类已在前面被 problems 拦截，绝不默认放行未判断材料）
-    for (const [key, full] of [...keyMap.entries()].sort((a, b) => cmpStr(a[0], b[0]))) {
-      const slot = excludedSlot('local', key);
-      const ov = overrideMap.get(slot);
-      const r = receipts[key];
-      const cls = r?.role ?? classify[key] ?? null;
-      const defaultUsage = cls === 'IMAGES' ? 'images_only' : 'engineering';
-      const usages = ov?.usages ?? [defaultUsage];
-      if (excludedMap.has(slot)) continue;
-      const fileSha = sha256Hex(fs.readFileSync(full));
-      for (const usage of usages) {
-        if (usage === 'excluded') continue;
-        normalizedSelected.push({
-          path: key,
-          sha256: fileSha,
-          usage,
-          reason: ov?.reason ?? null,
-          from_receipt: false,
-          receipt_item: null,
-        });
-      }
-    }
+  for (const ex of data.excluded ?? []) {
+    const row = typeof ex === 'string' ? { path: ex } : ex ?? {};
+    const gone = goneNamed(inv, row.path);
+    if (gone) excluded.set(gone.key, { key: gone.key, sha256: gone.previous_sha256, reason: row.reason ?? '本轮明确排除' });
+    else { const i = find(row.path, row.sha256, '排除项'); if (i) drop(i, row.reason); }
   }
-
-  return {
-    locator,
-    session_ref: sessionRef,
-    user_id: userId,
-    confirmed_at: typeof data.confirmed_at === 'string' && data.confirmed_at.trim() ? data.confirmed_at.trim() : nowIso(),
-    receipt: verifiedReceipt,
-    selected_entries: normalizedSelected,
-    excluded: [...excludedMap.values()],
-    image_decisions: Array.isArray(data.image_decisions) ? data.image_decisions : [],
-  };
+  const whole = Array.isArray(data.items);
+  const named = new Set(excluded.keys());
+  const settled = new Set([...(kept?.selected_items ?? []), ...(kept?.excluded ?? [])].map(entryKey));
+  for (const entry of whole ? data.items : data.overrides ?? []) {
+    const before = chosen.size;
+    apply(entry, whole ? '--data.items' : '--data.overrides');
+    if (chosen.size > before) for (const k of chosen.keys()) named.add(k);
+  }
+  for (const [key, a] of arrived) if (a.selected && !chosen.has(key) && !excluded.has(key)) chosen.set(key, { usages: ['engineering'], reason: a.quote });
+  if (only) for (const rows of [chosen, excluded]) for (const key of [...rows.keys()]) if (!only.has(key)) rows.delete(key);
+  for (const i of inv.items) {
+    if (only && !only.has(i.key)) {
+      if (!settled.has(i.key) && i.state !== 'unknown') unselected.push({ key: i.key, reason: '这句原话没有点到它，用不用还没定' });
+      continue;
+    }
+    if (named.has(i.key) || chosen.has(i.key) || excluded.has(i.key)) continue;
+    if (arrived.has(i.key)) { unselected.push({ key: i.key, reason: '确认后新到，未选用' }); continue; }
+    // 给了完整清单时只补系统件；一件都不选就是一件都不选
+    const listedOnly = whole && !(i.origin === 'system' && data.items.length);
+    if (i.state === 'excluded') drop(i, i.reason);
+    else if (!listedOnly && usedByDefault(i)) chosen.set(i.key, { usages: i.usage ?? i.previous_usage ?? ['engineering'], reason: null });
+    else if (i.state !== 'unknown') unselected.push({ key: i.key, reason: i.same_as ? `与 ${i.same_as} 相同` : i.edited_from ? '人改过的合并稿，点名才用' : '本轮没有点名' });
+  }
+  return { chosen, excluded, classes, unselected };
 }
 
-export function importSources(projectRoot, feature, { featureDir: explicitDir = null, selectionData = null, sessionRef = null, receiptPath = null } = {}) {
+/** 收件箱里带系统回执的件：单号、角色、路径与字节都要对得上，对不上不能借手填分类绕过。 */
+function receiptProblem(feature, rel, sha, r) {
+  const ticket = ({ AR: feature, SR: r.parentNo, RR: r.rrNo })[r.role];
+  if (r.reqNo !== feature) return `「${rel}」的系统回执归属单号（${r.reqNo ?? '缺失'}）与当前单号 ${feature} 不符，保留两版并由责任人核实来源，不得转手工分类绕过`;
+  if (!SYS_ROLES.has(r.role) || !r.ticket || r.ticket !== ticket) return `「${rel}」的系统回执角色与关联单号不符（role=${r.role ?? '缺失'}，ticket=${r.ticket ?? '缺失'}，期望 ${ticket ?? '缺失'}），保留原件与差异`;
+  if (![`inbox/${rel}`, rel].includes(posix(r.saved))) return `「${rel}」路径与系统回执记录（${r.saved ?? '缺失'}）不符，保留原件并核对来源回执`;
+  if (r.sha256 !== sha) return `「${rel}」实际字节（${sha.slice(0, 12)}）与系统回执 .receipt.json（${String(r.sha256 ?? '缺失').slice(0, 12)}）不一致，保留两版并由责任人辨认，不按旧系统身份或手填分类直接采纳`;
+  return null;
+}
+
+/** 把一份来源算成要写的文件：留存原件、阅读稿和图片。只在内存里算，同样的字节重跑得到同样的结果。 */
+function renderSource(e, ver, conv, linkTo = null) {
+  const { rel, blob, ext, cls, label, direct } = e;
+  const out = { source: direct ? rel : keptPath(rel, blob), reading: null, assets: [], files: [] };
+  const put = (p, buf) => { out.files.push([p, buf]); return { path: p, sha256: sha256Hex(buf) }; };
+  const image = (p, buf) => { const a = { ...put(p, buf), role: 'image' }; if (!out.assets.some(x => x.path === a.path)) out.assets.push(a); return a.path; };
+  if (IMG_EXTS.has(ext)) {
+    const kept = image(`assets/ux/${storedName(path.posix.basename(rel), blob)}`, blob);
+    return direct ? out : { ...out, source: kept };
+  }
+  if (!direct) out.files.push([out.source, blob]);
+  const folder = `assets/${derivedName(direct ? `direct/${rel}` : e.r ? label : rel)}`;
+  const readRel = readPath(cls, label, ver, ext === '.docx' ? '.md' : ext || '.md');
+  const from = path.posix.dirname(readRel);
+  const text = md => Buffer.from(md.endsWith('\n') ? md : `${md}\n`, 'utf-8');
+  if (ext === '.docx') {
+    const names = new Map(Object.entries(conv.media_base64 ?? {}).sort((a, b) => cmpStr(a[0], b[0])).map(([name, b64]) => {
+      const buf = Buffer.from(b64, 'base64');
+      return [`@media/${name}`, image(`${folder}/${storedName(name, buf)}`, buf)];
+    }));
+    if (cls === 'IMAGES') {
+      if (!out.assets.length) throw new MaterialError('归为 IMAGES（只抽图）但文档内没有图片');
+      return out;
+    }
+    out.reading = put(readRel, text(relinkMd(conv.text, p => (names.has(p) ? path.posix.relative(from, names.get(p)) : null))));
+  } else if (!MD_EXTS.has(ext)) {
+    out.reading = put(readRel, blob);
+  } else if (direct) {
+    const kept = new Map(e.images.map(([p, buf]) => [p, image(`${folder}/${storedName(path.posix.basename(p), buf)}`, buf)]));
+    out.reading = put(readRel, Buffer.from(relinkMd(blob.toString('utf-8'), (p) => {
+      const at = path.posix.normalize(path.posix.join(path.posix.dirname(rel), p));
+      return path.posix.relative(from, kept.get(at) ?? at);
+    }), 'utf-8'));
+  } else {
+    out.reading = put(readRel, text(relinkMd(blob.toString('utf-8'), (p) => {
+      const to = linkTo(path.posix.normalize(path.posix.join(path.posix.dirname(rel), p)));
+      return to ? path.posix.relative(from, to) : null;
+    })));
+  }
+  return out;
+}
+
+/**
+ * 登记收件箱与直放原稿。`choice` 是主会话向宿主核过的那句话，核得成、范围已定、盘点没变才写选用记录，否则只登记材料。
+ * 转换和冲突检查都在写盘前做完，索引最后写；读不了或转不了的件写进 `unread`，不拖累别的件。
+ */
+export function importSources(projectRoot, feature, { featureDir: explicitDir = null, selectionData = null, receiptPath = null, choice = null } = {}) {
   const featureDir = explicitDir ? path.resolve(explicitDir) : resolveFeatureRoot(projectRoot, feature);
   const manifest = readMaterialManifest(featureDir) ?? { schema: 1, feature, digest: null, items: [], drafts: {}, notes: {} };
   const inbox = path.join(featureDir, 'inbox'), { sources, receipts, classify } = scanInbox(inbox);
-  const problems = [], unclassified = [], keyMap = new Map();
-  for (const full of sources) {
-    const key = posix(path.relative(inbox, full)), ext = path.extname(full).toLowerCase();
-    keyMap.set(key, full);
-    const rawBuf = fs.readFileSync(full);
-    const actualSha = sha256Hex(rawBuf);
-    const r = receipts[key];
-    const cls = r?.role ?? (CLASSES.includes(classify[key]) ? classify[key] : null);
-    if (ext !== '.docx' && !IMG_EXTS.has(ext) && !isTextUtf8(rawBuf)) problems.push(`「${key}」不是可读 UTF-8 文本、.docx 或图片`);
-    if (r) {
-      const expectedTicket = ({ AR: feature, SR: r.parentNo, RR: r.rrNo })[r.role];
-      if (!r.reqNo || r.reqNo !== feature) {
-        problems.push(`「${key}」的系统回执归属单号（${r.reqNo ?? '缺失'}）与当前单号 ${feature} 不符，保留两版并由责任人核实来源，不得转手工分类绕过`);
-      } else if (!SYS_ROLES.has(r.role) || !r.ticket || !expectedTicket || r.ticket !== expectedTicket) {
-        problems.push(`「${key}」的系统回执角色与关联单号不符（role=${r.role ?? '缺失'}，ticket=${r.ticket ?? '缺失'}，期望 ${expectedTicket ?? '缺失'}），保留原件与差异`);
-      } else if (!r.saved || (posix(r.saved) !== `inbox/${key}` && posix(r.saved) !== key)) {
-        problems.push(`「${key}」路径与系统回执记录（${r.saved ?? '缺失'}）不符，保留原件并核对来源回执`);
-      } else if (!/^[a-f0-9]{64}$/.test(String(r.sha256 ?? '')) || r.sha256 !== actualSha) {
-        problems.push(`「${key}」实际字节（${actualSha.slice(0, 12)}）与系统回执 .receipt.json（${String(r.sha256 ?? '缺失').slice(0, 12)}）不一致，保留两版并由责任人辨认，不按旧系统身份或手填分类直接采纳`);
-      }
-      continue;
-    }
-    if (!classify[key]) {
-      problems.push(`「${key}」未在 inbox/.classify.json 归类（${CLASSES.join('/')}）`);
-      unclassified.push({ key, preview_path: `${relDisplay(projectRoot, inbox)}/${key}` });
-    }
-    else if (!CLASSES.includes(classify[key])) problems.push(`「${key}」归类「${classify[key]}」非法`);
-    else if (cls === 'MEETING' && ext !== '.docx') problems.push(`「${key}」为 MEETING 但只收 .docx`);
-    else if (IMG_EXTS.has(ext) && cls !== 'UX') problems.push(`「${key}」为图片，只能归 UX`);
+  if (selectionData !== null && (typeof selectionData !== 'object' || Array.isArray(selectionData))) throw new MaterialError('--data 选择参数必须是 JSON 对象');
+  const problems = [], unclassified = [];
+  const data = selectionData ?? {};
+  let receipt = null;
+  if (receiptPath) {
+    const checked = readVerifiedBatchReceipt(projectRoot, featureDir, feature, receiptPath);
+    if (checked.ok) receipt = checked.receipt;
+    else problems.push(checked.error);
   }
-  for (const k of Object.keys(classify)) if (!keyMap.has(k)) problems.push(`inbox/.classify.json 中的「${k}」不存在`);
-  for (const [key, full] of keyMap) {
-    const r = receipts[key], cls = r?.role ?? classify[key];
-    const prev = manifest.items.find(it => (r
-      ? it.id === `system:${r.role}:${r.ticket}`
-      : (it.source?.inbox_path === key || it.id === `local:${key}` || it.id === `meeting:${key}`)));
+  const inv = buildInventory(projectRoot, { feature, featureRoot: featureDir, receipt });
+  const arrived = arrivedItems(inv, data.arrived, choice?.status === 'ok' ? choice.data.excerpt ?? '' : null, problems);
+  const { only = null, keep = false, images: pictures = data.image_decisions, ...confirmation } = choice ? judgeChoice(inv, choice, arrived, data, manifest.notes?.source_selection) : { applied: false };
+  const kept = keep ? manifest.notes.source_selection : null;
+  const { chosen, excluded, classes, unselected } = decideSelection(inv, data, problems, arrived, only, kept);
+  const unread = new Map(inv.items.filter(i => i.state === 'unknown' && !excluded.has(i.key)).map(i => [i.key, { key: i.key, sha256: i.sha256, reason: i.reason }]));
+
+  const onDisk = new Set(sources.map(full => posix(path.relative(inbox, full))));
+  for (const k of Object.keys(classify)) if (!onDisk.has(k)) problems.push(`inbox/.classify.json 中的「${k}」不存在`);
+
+  // 一、认身份和类别
+  const entries = [];
+  for (const item of inv.items) {
+    if (item.origin === 'system' || item.state === 'unknown' || excluded.has(item.key)) continue;
+    const direct = item.origin === 'direct', rel = item.path, r = direct ? null : receipts[rel] ?? null;
+    const full = path.join(direct ? featureDir : inbox, ...rel.split('/')), ext = path.extname(rel).toLowerCase();
+    const cls = r?.role ?? (direct ? DIRECT[rel] ?? classes.get(item.key) ?? item.class : classify[rel]) ?? null;
+    if (r) {
+      const wrong = receiptProblem(feature, rel, item.sha256, r);
+      if (wrong) { problems.push(wrong); continue; }
+    } else if (!cls) {
+      // 不写选择时不要求给单目录里的散件归类，没登记的列在回件里
+      if (direct && (!confirmation.applied || !chosen.has(item.key) && unselected.some(u => u.key === item.key && u.reason.startsWith('当时')))) continue;
+      const fix = direct ? `在 --data 的 overrides 里写 {"path":"${item.key}","class":"${CLASSES.join(' | ')}"}，或写进 excluded` : `在 inbox/.classify.json 归类（${CLASSES.join('/')}）`;
+      problems.push(`「${direct ? item.key : rel}」还没归类：${fix}`);
+      unclassified.push({ key: direct ? item.key : rel, preview_path: relDisplay(projectRoot, full) });
+      continue;
+    } else if (!CLASSES.includes(cls)) { problems.push(`「${rel}」归类「${cls}」非法`); continue; }
+    else if (cls === 'MEETING' && ext !== '.docx') { problems.push(`「${rel}」为 MEETING 但只收 .docx`); continue; }
+    else if (IMG_EXTS.has(ext) && cls !== 'UX') { problems.push(`「${rel}」为图片，只能归 UX`); continue; }
+    const id = r ? `system:${r.role}:${r.ticket}` : cls === 'MEETING' ? `meeting:${direct ? `direct/${rel}` : rel}` : item.key;
+    const prev = manifest.items.find(it => (r ? it.id === id : itemKey(it) === item.key || it.id === item.key || it.id === `meeting:${rel}`));
     if (prev && prev.class !== cls) {
       const usage = prev.adopted?.draft ? `，关联草稿 ${prev.adopted.draft}` : '';
-      problems.push(`「${key}」已作为 ${prev.class} 导入（${prev.id}@v${prev.version}${usage}），不可借同键或 --retire 直接改归为 ${cls}；如需建立独立新来源请另存为新路径并按新采用决定办理`);
-    }
-    if (cls !== 'MEETING' && MD_EXTS.has(path.extname(full).toLowerCase())) problems.push(...missingMdImageProblems(key, full, keyMap, manifest.items));
-  }
-  const verifiedSelection = resolveSelectionAssembly(
-    projectRoot, feature, featureDir,
-    { selectionData, sessionRef, receiptPath },
-    keyMap, receipts, classify, problems,
-  );
-  if (problems.length) {
-    throw new MaterialError(
-      problems.join('\n'),
-      unclassified.length ? { rule: 'import_classification_required', unclassified } : null,
-    );
-  }
-
-  // 第一阶段（零写盘）：前置全部转换、仅图校验、会议完整性检查与写前冲突检查
-  const stagedDocx = new Map();
-  const sortedEntries = [...keyMap.entries()].sort((a, b) => cmpStr(a[0], b[0]));
-  const prePlanned = new Map();
-  const preDestCheck = new Map();
-  const stageCheckWriteOnce = (rel, buf) => {
-    const full = path.join(featureDir, ...rel.split('/'));
-    if (preDestCheck.has(rel) && !preDestCheck.get(rel).equals(buf)) {
-      problems.push(`${rel} 本批存在内容冲突，拒绝覆盖`);
-      return;
-    }
-    if (fs.existsSync(full) && !fs.readFileSync(full).equals(buf)) {
-      problems.push(`${rel} 已存在且内容不同：留存文件不覆盖`);
-      return;
-    }
-    preDestCheck.set(rel, buf);
-  };
-
-  for (const [key, full] of sortedEntries) {
-    const ext = path.extname(full).toLowerCase(), r = receipts[key], cls = r?.role ?? classify[key];
-    const blob = fs.readFileSync(full), origSha = sha256Hex(blob);
-    if (cls === 'MEETING') {
-      const folderRel = `AR/story-src/meetings/${derivedName(key)}/${origSha.slice(0, 8)}`;
-      let info;
-      try {
-        info = inspectMeetingDir(featureDir, folderRel, origSha);
-      } catch (err) {
-        problems.push(err.message);
-        continue;
-      }
-      if (info.needConvert) {
-        try {
-          const conv = runDocxSvg(['--convert', full, '--asset-ref', 'media']);
-          stagedDocx.set(key, conv);
-          if (info.exists) verifyMeetingRebuild(folderRel, info, conv);
-        } catch (err) {
-          problems.push(`「${key}」文档转换失败：${err.message}`);
-        }
-      }
+      problems.push(`「${rel}」已作为 ${prev.class} 导入（${prev.id}@v${prev.version}${usage}），不可借同键或 --retire 直接改归为 ${cls}；如需建立独立新来源请另存为新路径并按新采用决定办理`);
       continue;
     }
-    const sid = r ? `system:${r.role}:${r.ticket}` : `local:${key}`, cur = manifest.items.find(it => it.id === sid);
-    const sameSrc = cur && (cur.source?.sha256 === origSha || (cur.kind === 'system' && [cur, ...(cur.history ?? [])].some(v => v.source?.inbox_path === key && v.source?.sha256 === origSha)));
-    const label = cur?.label ?? uniqueLabel(manifest.items, sid, r ? `${r.role}-${r.ticket}` : path.posix.basename(key, path.posix.extname(key)), prePlanned);
-    if (ext === '.docx') {
-      const readingMissing = Boolean(sameSrc && cur.reading?.path && fileDigest(path.join(featureDir, ...cur.reading.path.split('/'))) !== cur.reading.sha256);
-      const assetsMissing = Boolean(sameSrc && (cur.assets ?? []).some(a => fileDigest(path.join(featureDir, ...a.path.split('/'))) !== a.sha256));
-      if (!sameSrc || readingMissing || assetsMissing) {
-        try {
-          const converted = runDocxSvg(['--convert', full, '--asset-ref', '@media']);
-          stagedDocx.set(key, converted);
-          const mediaEntries = Object.entries(converted.media_base64 ?? {}).sort((a, b) => cmpStr(a[0], b[0]));
-          if (!sameSrc && cls === 'IMAGES' && !mediaEntries.length) {
-            problems.push(`「${key}」归为 IMAGES（只抽图）但文档内没有图片`);
-          }
-          if (!sameSrc) {
-            const ver = (cur?.version ?? 0) + 1, hereDir = `.backups/local/${cls}`;
-            const folder = `assets/${derivedName(r ? label : key)}`, mNames = {};
-            for (const [mName, b64] of mediaEntries) {
-              const mBuf = Buffer.from(b64, 'base64'), mRel = `${folder}/${storedName(mName, mBuf)}`;
-              mNames[mName] = mRel;
-              stageCheckWriteOnce(mRel, mBuf);
-            }
-            stageCheckWriteOnce(keptPath(key, blob), blob);
-            if (cls !== 'IMAGES') {
-              const md = relinkMd(converted.text, p => (p.startsWith('@media/') && mNames[p.slice(7)] ? path.posix.relative(hereDir, mNames[p.slice(7)]) : null));
-              stageCheckWriteOnce(readPath(cls, label, ver, '.md'), Buffer.from(md.endsWith('\n') ? md : `${md}\n`, 'utf-8'));
-            }
-          }
-        } catch (err) {
-          problems.push(`「${key}」文档转换失败：${err.message}`);
-        }
-      }
-    } else if (!sameSrc && !MD_EXTS.has(ext)) {
-      if (IMG_EXTS.has(ext)) {
-        stageCheckWriteOnce(`assets/ux/${storedName(path.basename(full), blob)}`, blob);
-      } else {
-        const ver = (cur?.version ?? 0) + 1;
-        stageCheckWriteOnce(keptPath(key, blob), blob);
-        stageCheckWriteOnce(readPath(cls, label, ver, ext || '.md'), blob);
-      }
-    }
+    const cur = manifest.items.find(it => it.id === id) ?? null;
+    entries.push({
+      item, rel, direct, r, full, ext, cls, id, cur, blob: fs.readFileSync(full), sha: item.sha256,
+      images: (item.assets ?? []).filter(a => a.sha256).map(a => [a.path, fs.readFileSync(path.join(featureDir, ...a.path.split('/')))]),
+    });
   }
   if (problems.length) {
-    throw new MaterialError(problems.join('\n'));
+    throw new MaterialError(problems.join('\n'), unclassified.length ? { rule: 'import_classification_required', unclassified } : null);
   }
 
-  // 第二阶段：使用已转换缓冲发布落盘（不重复转换），记录真实已写路径供异常恢复
-  const writtenPaths = [];
-  const safeWriteOnce = (rel, buf) => {
-    const wrote = writeOnce(featureDir, rel, buf);
-    if (wrote) writtenPaths.push(rel);
-    return wrote;
+  // 二、在内存里转换并算出全部要写的文件
+  const names = new Map(), meetings = [], work = [];
+  const convert = (e, ref) => {
+    try { return runDocxSvg(['--convert', e.full, '--asset-ref', ref]); } catch (err) {
+      unread.set(e.item.key, { key: e.item.key, sha256: e.sha, reason: `文档转换失败：${err.message}` });
+      return null;
+    }
   };
+  const registeredAt = (rel, sha) => {
+    const at = path.join(featureDir, ...rel.split('/'));
+    return fileDigest(at) === sha;
+  };
+  const intact = (e) => {
+    const { cur } = e;
+    return (e.direct || registeredAt(cur.source.path, cur.source.sha256)) && (!cur.reading || registeredAt(cur.reading.path, cur.reading.sha256))
+      && (cur.assets ?? []).every(a => registeredAt(a.path, a.sha256));
+  };
+  for (const e of entries) {
+    const { cur, r, rel, ext, cls } = e;
+    if (cls === 'MEETING') {
+      const key = e.direct ? `direct/${rel}` : rel, folderRel = `AR/story-src/meetings/${derivedName(key)}/${e.sha.slice(0, 8)}`;
+      try {
+        const info = inspectMeetingDir(featureDir, folderRel, e.sha), conv = info.needConvert ? convert(e, 'media') : null;
+        if (conv && info.exists) verifyMeetingRebuild(folderRel, info, conv);
+        if (!info.needConvert || conv) meetings.push({ e, key, conv });
+      } catch (err) { problems.push(err.message); }
+      continue;
+    }
+    e.label = cur?.label ?? uniqueLabel(manifest.items, e.id, r ? `${r.role}-${r.ticket}` : `${path.posix.basename(rel, path.posix.extname(rel))}${e.direct ? '-直接' : ''}`, names);
+    // 系统件的历史版本再次出现在同一路径时不算新版
+    const same = e.direct ? cur?.source?.sha256 === e.sha && canonicalJson(cur.source.assets ?? []) === canonicalJson(e.item.assets ?? []) : cur && (cur.source?.sha256 === e.sha
+      || (r && (cur.history ?? []).some(v => v.source?.inbox_path === rel && v.source?.sha256 === e.sha)));
+    const wip = { e, ver: same ? cur.version : (cur?.version ?? 0) + 1, same: Boolean(same) };
+    work.push(wip);
+    if (MD_EXTS.has(ext) && !e.direct) continue;
+    if (same && intact(e)) continue;
+    const conv = ext === '.docx' ? convert(e, '@media') : null;
+    if (ext === '.docx' && !conv) { work.pop(); continue; }
+    const render = () => { wip.out = renderSource(e, wip.ver, conv); };
+    try {
+      render();
+      if (same && (wip.out.reading?.sha256 ?? null) !== (cur.reading?.sha256 ?? null)) { Object.assign(wip, { same: false, ver: cur.version + 1 }); render(); }
+    } catch (err) {
+      work.pop();
+      unread.set(e.item.key, { key: e.item.key, sha256: e.sha, reason: err.message });
+    }
+  }
+  // 收件箱里的 Markdown 互相引用：被引用的件换了版本，引用它的阅读稿也要出新版
+  const landing = new Map(manifest.items.filter(it => it.source?.inbox_path).map(it => [it.source.inbox_path, it.reading?.path ?? it.assets?.[0]?.path ?? it.source.path]));
+  const mdWork = work.filter(w => !w.e.direct && MD_EXTS.has(w.e.ext));
+  const landAt = (w) => { landing.set(w.e.rel, w.same && w.e.cur?.reading?.path ? w.e.cur.reading.path : readPath(w.e.cls, w.e.label, w.ver, w.e.ext)); };
+  for (const w of work) if (w.out && !w.e.direct) landing.set(w.e.rel, w.out.reading?.path ?? w.out.assets[0]?.path ?? w.out.source);
+  mdWork.forEach(landAt);
+  for (let grew = true; grew;) {
+    grew = false;
+    for (const w of mdWork) {
+      w.out = renderSource(w.e, w.ver, null, rel => landing.get(rel) ?? null);
+      if (!w.same || w.out.reading.sha256 === w.e.cur.reading?.sha256) continue;
+      Object.assign(w, { same: false, ver: w.e.cur.version + 1 });
+      landAt(w);
+      grew = true;
+    }
+  }
+  for (const w of mdWork) if (w.same && intact(w.e)) w.out = null;
+  const pending = new Map();
+  for (const [rel, buf] of work.flatMap(w => w.out?.files ?? [])) {
+    const full = path.join(featureDir, ...rel.split('/'));
+    if (pending.has(rel) && !pending.get(rel).equals(buf)) problems.push(`${rel} 本批存在内容冲突，拒绝覆盖`);
+    else if (fs.existsSync(full) && !fs.readFileSync(full).equals(buf)) problems.push(`${rel} 已存在且内容不同：留存文件不覆盖`);
+    pending.set(rel, buf);
+  }
+  if (problems.length) throw new MaterialError(problems.join('\n'));
 
+  // 三、写盘并登记，索引最后写
+  const writtenPaths = [];
   try {
-    const destByInboxKey = new Map();
-    for (const it of manifest.items) {
-      const ik = it.source?.inbox_path;
-      const dst = it.reading?.path ?? it.assets?.[0]?.path ?? it.source?.path ?? null;
-      if (ik && dst) destByInboxKey.set(ik, dst);
-    }
-    const planned = new Map(), imported = [], reused = [], meetings = [], mdEntries = [];
-    for (const [key, full] of sortedEntries) {
-      const ext = path.extname(full).toLowerCase(), r = receipts[key], cls = r?.role ?? classify[key];
-      if (cls === 'MEETING') {
-        const m = saveMeetingVersion(featureDir, full, key, { preConverted: stagedDocx.get(key) ?? null }), sid = `meeting:${key}`, cur = manifest.items.find(it => it.id === sid);
-        if (!m.reused) writtenPaths.push(m.origRel, m.rawRel, ...m.assets.map(a => a.path));
-        if (cur && cur.source?.sha256 === m.sha) { reused.push({ file: key, id: sid, version: cur.version }); continue; }
-        meetings.push(m.folderRel); imported.push(key);
-        const ver = (cur?.version ?? 0) + 1;
-        manifest.items = [...manifest.items.filter(it => it.id !== sid), { id: sid, kind: 'meeting', class: 'MEETING', version: ver, dir: m.folderRel, sha256: m.sha, acquired_at: nowIso(), source: { path: m.origRel, inbox_path: key, sha256: m.sha, file: path.basename(full) }, reading: { path: m.rawRel, sha256: m.rawSha }, assets: m.assets, history: cur ? [...(cur.history ?? []), { ...cur, history: undefined }] : [] }];
-        continue;
-      }
-      const blob = fs.readFileSync(full), origSha = sha256Hex(blob), sid = r ? `system:${r.role}:${r.ticket}` : `local:${key}`, cur = manifest.items.find(it => it.id === sid);
-      const sameSrc = cur && (cur.source?.sha256 === origSha || (cur.kind === 'system' && [cur, ...(cur.history ?? [])].some(v => v.source?.inbox_path === key && v.source?.sha256 === origSha)));
-      const label = cur?.label ?? uniqueLabel(manifest.items, sid, r ? `${r.role}-${r.ticket}` : path.posix.basename(key, path.posix.extname(key)), planned);
-      if (MD_EXTS.has(ext)) {
-        mdEntries.push({ key, full, ext, r, cls, sid, blob, origSha, cur, label, sameSrc });
-        continue;
-      }
-      if (sameSrc) {
-        const repaired = [];
-        if (cur.source?.path && fileDigest(path.join(featureDir, ...cur.source.path.split('/'))) !== cur.source.sha256) {
-          safeWriteOnce(cur.source.path, blob);
-          repaired.push(cur.source.path);
-        }
-        const readingMissing = Boolean(cur.reading?.path && fileDigest(path.join(featureDir, ...cur.reading.path.split('/'))) !== cur.reading.sha256);
-        const assetsMissing = (cur.assets ?? []).some(a => fileDigest(path.join(featureDir, ...a.path.split('/'))) !== a.sha256);
-        if (readingMissing || assetsMissing) {
-          if (IMG_EXTS.has(ext) && cur.assets?.[0]?.path) {
-            safeWriteOnce(cur.assets[0].path, blob);
-            repaired.push(cur.assets[0].path);
-          } else if (ext === '.docx') {
-            const converted = stagedDocx.get(key) ?? runDocxSvg(['--convert', full, '--asset-ref', '@media']);
-            const folder = `assets/${derivedName(r ? label : key)}`, mNames = {};
-            for (const [mName, b64] of Object.entries(converted.media_base64 ?? {}).sort((a, b) => cmpStr(a[0], b[0]))) {
-              const mBuf = Buffer.from(b64, 'base64'), mRel = `${folder}/${storedName(mName, mBuf)}`;
-              mNames[mName] = mRel;
-              if (fileDigest(path.join(featureDir, ...mRel.split('/'))) !== sha256Hex(mBuf)) {
-                safeWriteOnce(mRel, mBuf);
-                repaired.push(mRel);
-              }
-            }
-            if (readingMissing && cur.reading?.path) {
-              const hereDir = path.posix.dirname(cur.reading.path);
-              const md = relinkMd(converted.text, p => (p.startsWith('@media/') && mNames[p.slice(7)] ? path.posix.relative(hereDir, mNames[p.slice(7)]) : null));
-              const rBuf = Buffer.from(md.endsWith('\n') ? md : `${md}\n`, 'utf-8');
-              safeWriteOnce(cur.reading.path, rBuf);
-              repaired.push(cur.reading.path);
-            }
-          } else if (readingMissing && cur.reading?.path) {
-            safeWriteOnce(cur.reading.path, blob);
-            repaired.push(cur.reading.path);
-          }
-        }
-        reused.push({ file: key, id: sid, version: cur.version, ...(repaired.length ? { repaired } : {}) });
-        continue;
-      }
-      const ver = (cur?.version ?? 0) + 1, hereDir = `.backups/local/${cls}`, assets = [];
-      let origRel = keptPath(key, blob), readingObj = null;
-      if (IMG_EXTS.has(ext)) {
-        origRel = `assets/ux/${storedName(path.basename(full), blob)}`;
-        safeWriteOnce(origRel, blob);
-        assets.push({ path: origRel, sha256: origSha, role: 'image' });
-      } else if (ext === '.docx') {
-        const converted = stagedDocx.get(key), folder = `assets/${derivedName(r ? label : key)}`, mNames = {};
-        for (const [mName, b64] of Object.entries(converted.media_base64 ?? {}).sort((a, b) => cmpStr(a[0], b[0]))) {
-          const mBuf = Buffer.from(b64, 'base64'), mRel = `${folder}/${storedName(mName, mBuf)}`;
-          safeWriteOnce(mRel, mBuf); assets.push({ path: mRel, sha256: sha256Hex(mBuf), role: 'image' }); mNames[mName] = mRel;
-        }
-        if (cls === 'IMAGES' && !assets.length) throw new MaterialError(`「${key}」归为 IMAGES（只抽图）但文档内没有图片`);
-        safeWriteOnce(origRel, blob);
-        if (cls !== 'IMAGES') {
-          let md = relinkMd(converted.text, p => (p.startsWith('@media/') && mNames[p.slice(7)] ? path.posix.relative(hereDir, mNames[p.slice(7)]) : null));
-          const rRel = readPath(cls, label, ver, '.md'), rBuf = Buffer.from(md.endsWith('\n') ? md : `${md}\n`, 'utf-8');
-          safeWriteOnce(rRel, rBuf); readingObj = { path: rRel, sha256: sha256Hex(rBuf) };
-        }
-      } else {
-        safeWriteOnce(origRel, blob);
-        const rRel = readPath(cls, label, ver, ext || '.md');
-        safeWriteOnce(rRel, blob); readingObj = { path: rRel, sha256: origSha };
-      }
-      const meta = r ? { path: origRel, inbox_path: key, sha256: origSha, ticket: r.ticket, role: r.role, title: r.title, reqNo: r.reqNo, parentNo: r.parentNo, rrNo: r.rrNo, fetchedAt: r.fetchedAt, batch: r.batch } : { path: origRel, inbox_path: key, sha256: origSha };
-      manifest.items = [...manifest.items.filter(it => it.id !== sid), { id: sid, kind: r ? 'system' : 'local', class: cls, label, version: ver, dir: `${label}-v${ver}`, sha256: readingObj?.sha256 ?? origSha, acquired_at: nowIso(), source: Object.fromEntries(Object.entries(meta).filter(([, v]) => v !== undefined)), reading: readingObj, assets, history: cur ? [...(cur.history ?? []), { ...cur, history: undefined }] : [] }];
-      destByInboxKey.set(key, readingObj?.path ?? assets[0]?.path ?? origRel);
-      imported.push(key);
-    }
-    const mdChanged = new Set(mdEntries.filter(e => !e.sameSrc).map(e => e.key));
-    const mdByKey = new Map(mdEntries.map(e => [e.key, e]));
-    const activeMdPath = (k) => {
-      const m = mdByKey.get(k);
-      if (!m) return destByInboxKey.get(k) ?? null;
-      if (mdChanged.has(k) || !m.cur?.reading?.path) return readPath(m.cls, m.label, (m.cur?.version ?? 0) + 1, m.ext || '.md');
-      return m.cur.reading.path;
+    for (const [rel, buf] of pending) if (writeOnce(featureDir, rel, buf)) writtenPaths.push(rel);
+    const imported = [], reused = [], direct = [], meetingDirs = [];
+    const register = (e, fields) => {
+      const { cur, r, rel, sha } = e;
+      const from = e.direct ? { direct_path: rel, ...(e.item.assets ? { assets: e.item.assets } : {}) } : { inbox_path: rel };
+      manifest.items = [...manifest.items.filter(it => it.id !== e.id), {
+        id: e.id, class: e.cls, version: (cur?.version ?? 0) + 1, acquired_at: nowIso(), ...fields,
+        source: { path: fields.source, ...from, sha256: sha, ...(r ? { ticket: r.ticket, role: r.role, title: r.title, reqNo: r.reqNo, parentNo: r.parentNo, rrNo: r.rrNo, fetchedAt: r.fetchedAt, batch: r.batch } : {}) },
+        history: cur ? [...(cur.history ?? []), { ...cur, history: undefined }] : [],
+      }];
+      (e.direct ? direct : imported).push(rel);
     };
-    const renderMdBuf = (m) => {
-      const fromDir = path.posix.dirname(m.key), toRel = activeMdPath(m.key), toDir = path.posix.dirname(toRel);
-      const md = relinkMd(m.blob.toString('utf-8'), (p) => {
-        const targetKey = path.posix.normalize(path.posix.join(fromDir, p));
-        const dst = activeMdPath(targetKey);
-        return dst ? path.posix.relative(toDir, dst) : null;
+    for (const { e, key, conv } of meetings) {
+      const m = saveMeetingVersion(featureDir, e.full, key, { preConverted: conv });
+      if (!m.reused) writtenPaths.push(m.origRel, m.rawRel, ...m.assets.map(a => a.path));
+      if (e.cur?.source?.sha256 === m.sha) { reused.push({ file: e.rel, id: e.id, version: e.cur.version }); continue; }
+      meetingDirs.push(m.folderRel);
+      register(e, { kind: 'meeting', dir: m.folderRel, sha256: m.sha, source: m.origRel, reading: { path: m.rawRel, sha256: m.rawSha }, assets: m.assets });
+    }
+    for (const { e, ver, same, out } of work) {
+      if (same) {
+        const repaired = (out?.files ?? []).map(([rel]) => rel).filter(rel => writtenPaths.includes(rel));
+        if (!e.direct) reused.push({ file: e.rel, id: e.id, version: ver, ...(repaired.length ? { repaired } : {}) });
+        continue;
+      }
+      register(e, {
+        kind: e.direct ? 'direct' : e.r ? 'system' : 'local', label: e.label, dir: `${e.label}-v${ver}`,
+        sha256: out.reading?.sha256 ?? e.sha, source: out.source, reading: out.reading, assets: out.assets,
       });
-      return { rRel: toRel, rBuf: Buffer.from(md.endsWith('\n') ? md : `${md}\n`, 'utf-8') };
-    };
-    for (let grew = true; grew;) {
-      grew = false;
-      for (const m of mdEntries) {
-        if (mdChanged.has(m.key)) continue;
-        if (sha256Hex(renderMdBuf(m).rBuf) !== m.cur?.reading?.sha256) { mdChanged.add(m.key); grew = true; }
-      }
     }
-    for (const m of mdEntries) {
-      if (!mdChanged.has(m.key)) {
-        const repaired = [];
-        if (m.cur?.source?.path && fileDigest(path.join(featureDir, ...m.cur.source.path.split('/'))) !== m.cur.source.sha256) {
-          safeWriteOnce(m.cur.source.path, m.blob);
-          repaired.push(m.cur.source.path);
-        }
-        if (m.cur?.reading?.path && fileDigest(path.join(featureDir, ...m.cur.reading.path.split('/'))) !== m.cur.reading.sha256) {
-          const { rRel, rBuf } = renderMdBuf(m);
-          safeWriteOnce(rRel, rBuf);
-          repaired.push(rRel);
-        }
-        reused.push({ file: m.key, id: m.sid, version: m.cur.version, ...(repaired.length ? { repaired } : {}) });
-        continue;
-      }
-      const ver = (m.cur?.version ?? 0) + 1, origRel = keptPath(m.key, m.blob);
-      safeWriteOnce(origRel, m.blob);
-      const { rRel, rBuf } = renderMdBuf(m), rSha = sha256Hex(rBuf);
-      safeWriteOnce(rRel, rBuf);
-      const readingObj = { path: rRel, sha256: rSha };
-      const meta = m.r ? { path: origRel, inbox_path: m.key, sha256: m.origSha, ticket: m.r.ticket, role: m.r.role, title: m.r.title, reqNo: m.r.reqNo, parentNo: m.r.parentNo, rrNo: m.r.rrNo, fetchedAt: m.r.fetchedAt, batch: m.r.batch } : { path: origRel, inbox_path: m.key, sha256: m.origSha };
-      manifest.items = [...manifest.items.filter(it => it.id !== m.sid), { id: m.sid, kind: m.r ? 'system' : 'local', class: m.cls, label: m.label, version: ver, dir: `${m.label}-v${ver}`, sha256: rSha, acquired_at: nowIso(), source: Object.fromEntries(Object.entries(meta).filter(([, v]) => v !== undefined)), reading: readingObj, assets: [], history: m.cur ? [...(m.cur.history ?? []), { ...m.cur, history: undefined }] : [] }];
-      imported.push(m.key);
-    }
-    const direct = [];
-    for (const [rel, cls] of Object.entries(DIRECT)) {
-      const full = path.join(featureDir, ...rel.split('/'));
-      if (!fs.existsSync(full) || !fs.statSync(full).isFile()) continue;
-      const buf = fs.readFileSync(full), sha = sha256Hex(buf), id = `direct:${rel}`, cur = manifest.items.find(it => it.id === id);
-      if (manifest.drafts[rel]?.versions?.at(-1)?.current_sha256 === sha || cur?.source?.sha256 === sha) continue;
-      const label = uniqueLabel(manifest.items, id, `${path.posix.basename(rel, '.md')}-直接`, planned), ver = (cur?.version ?? 0) + 1, readRel = readPath(cls, label, ver, '.md');
-      safeWriteOnce(readRel, buf);
-      manifest.items = [...manifest.items.filter(it => it.id !== id), { id, kind: 'direct', class: cls, label, version: ver, dir: `${label}-v${ver}`, sha256: sha, acquired_at: nowIso(), source: { path: rel, direct_path: rel, sha256: sha }, reading: { path: readRel, sha256: sha }, assets: [], history: cur ? [...(cur.history ?? []), { ...cur, history: undefined }] : [] }];
-      direct.push(rel);
-    }
-    const { written: drafts, held, heldDetails } = writeCombinedDrafts(featureDir, manifest);
+    manifest.notes = manifest.notes && typeof manifest.notes === 'object' ? manifest.notes : {};
+    if (confirmation.applied) manifest.notes.source_selection = selectionRecord(projectRoot, featureDir, { feature, choice, receipt, inv, manifest, chosen, excluded, unread, images: pictures, only, kept });
+    const { written: drafts, held, heldDetails, removed } = writeCombinedDrafts(featureDir, manifest);
     manifest.items.sort((a, b) => cmpStr(a.id, b.id));
-    if (verifiedSelection) {
-      const byInboxPath = new Map(manifest.items.filter(it => it.source?.inbox_path).map(it => [it.source.inbox_path, it]));
-      const selectedItems = verifiedSelection.selected_entries.map(ent => {
-        if (ent.from_receipt) {
-          const recIt = ent.receipt_item ?? verifiedSelection.receipt?.items?.find(it => it.origin === ent.path);
-          return {
-            path: ent.path,
-            kind: 'system',
-            id: recIt?.role && recIt?.ticket ? `system:${recIt.role}:${recIt.ticket}` : `receipt:${ent.path}`,
-            version: recIt?.revision ?? (ent.sha256 ? `sha256:${ent.sha256.slice(0, 12)}` : null),
-            role: recIt?.role ?? null,
-            ticket: recIt?.ticket ?? null,
-            title: recIt?.title ?? null,
-            revision: recIt?.revision ?? null,
-            authority: recIt?.authority ?? null,
-            source_kind: recIt?.source_kind ?? recIt?.role ?? null,
-            original_path: recIt?.original_path ?? null,
-            original_sha256: ent.sha256,
-            readable_path: recIt?.readable_path ?? null,
-            readable_sha256: recIt?.readable_sha256 ?? null,
-            ...(Array.isArray(recIt?.assets) && recIt.assets.length ? { assets: recIt.assets } : {}),
-            usage: ent.usage,
-            ...(ent.reason ? { reason: ent.reason } : {}),
-            from_receipt: true,
-          };
-        }
-        const it = byInboxPath.get(ent.path) ?? null;
-        const effectiveUsage = it?.class === 'IMAGES' ? 'images_only' : ent.usage;
-        return {
-          path: ent.path,
-          kind: it?.kind ?? 'local',
-          id: it?.id ?? `local:${ent.path}`,
-          version: it?.version ?? 1,
-          class: it?.class ?? null,
-          original_path: it?.source?.path ? relDisplay(projectRoot, path.join(featureDir, ...it.source.path.split('/'))) : null,
-          original_sha256: it?.source?.sha256 ?? ent.sha256,
-          reading_path: it?.reading?.path ? relDisplay(projectRoot, path.join(featureDir, ...it.reading.path.split('/'))) : null,
-          reading_sha256: it?.reading?.sha256 ?? null,
-          assets: (it?.assets ?? []).map(a => ({ path: relDisplay(projectRoot, path.join(featureDir, ...a.path.split('/'))), sha256: a.sha256 })),
-          usage: effectiveUsage,
-          ...(ent.reason ? { reason: ent.reason } : {}),
-          from_receipt: false,
-        };
-      });
-      manifest.notes = manifest.notes && typeof manifest.notes === 'object' ? manifest.notes : {};
-      manifest.notes.source_selection = {
-        locator: verifiedSelection.locator,
-        session_ref: verifiedSelection.session_ref,
-        user_id: verifiedSelection.user_id,
-        confirmed_at: verifiedSelection.confirmed_at,
-        ...(verifiedSelection.receipt ? { receipt: verifiedSelection.receipt } : {}),
-        selected_items: selectedItems,
-        excluded: verifiedSelection.excluded,
-        ...(verifiedSelection.image_decisions.length ? { image_decisions: verifiedSelection.image_decisions } : {}),
-      };
-    }
     const digestRows = manifest.items.filter(it => it.kind !== 'answer').map(it => (it.kind === 'meeting' ? [it.id, it.source?.sha256] : [it.id, it.source?.sha256, it.reading?.sha256 ?? null, (it.assets ?? []).map(a => a.sha256).sort(cmpStr)])).sort((a, b) => cmpStr(String(a[0]), String(b[0])));
     manifest.digest = `sha256:${sha256Hex(canonicalJson(digestRows)).slice(0, 16)}`;
     atomicWriteJson(path.join(featureDir, 'AR', 'story-src', 'materials.json'), manifest);
-    const materialBasis = computeMaterialBasisFromDoc(manifest);
-    const inventoryPath = `${posix(path.relative(path.resolve(projectRoot), featureDir))}/AR/story-src/materials.json`;
+    const dropped = droppedImages(data.image_decisions);
+    const images = inv.gaps.filter(g => ['missing_image', 'outside_root'].includes(g.kind) && g.target && !dropped.has(g.image));
     return {
-      ok: true, feature, digest: manifest.digest, material_basis: materialBasis, inventory_path: inventoryPath,
-      imported, reused, meetings, drafts, held, ...(heldDetails.length ? { held_details: heldDetails } : {}), direct,
-      ...(manifest.notes?.source_selection ? { source_selection: manifest.notes.source_selection } : {}),
+      ok: true, feature, digest: manifest.digest, material_basis: computeMaterialBasisFromDoc(manifest),
+      inventory_path: `${relDisplay(projectRoot, featureDir)}/AR/story-src/materials.json`,
+      imported: imported.sort(cmpStr), reused, meetings: meetingDirs, drafts, held, ...(heldDetails.length ? { held_details: heldDetails } : {}),
+      ...(removed.length ? { drafts_removed: removed } : {}), direct,
+      ...(unread.size ? { unread: [...unread.values()] } : {}), ...(images.length ? { missing_images: images } : {}),
+      ...(unselected.length ? { unselected } : {}),
+      ...(choice ? { confirmation } : {}),
+      ...(manifest.notes.source_selection ? { source_selection: manifest.notes.source_selection } : {}),
     };
   } catch (err) {
     if (err instanceof MaterialError) {
-      if (writtenPaths.length && !err.details?.written_paths) {
-        err.details = { ...(err.details ?? {}), written_paths: writtenPaths };
-      }
+      if (writtenPaths.length && !err.details?.written_paths) err.details = { ...(err.details ?? {}), written_paths: writtenPaths };
       throw err;
     }
     throw new MaterialError(`导入写盘中断：${err.message}`, writtenPaths.length ? { written_paths: writtenPaths } : null);
   }
+}
+
+/** 选用记录：凭哪句话（最初的委托、哪道题的哪句答复，或用户主动说的一句），选了哪些件、哪一版、给谁用，哪些明确不用，哪些到了但没读成。 */
+function selectionRecord(projectRoot, featureDir, { feature, choice, receipt, inv, manifest, chosen, excluded, unread, images, only, kept }) {
+  const items = new Map(inv.items.map(i => [i.key, i])), registered = new Map(manifest.items.map(it => [itemKey(it), it]));
+  const shown = rel => relDisplay(projectRoot, path.join(featureDir, ...rel.split('/')));
+  // 这句话没点到的件照原记录留下，换过版或已移走的仍是当时那一版
+  const untouched = rows => (rows ?? []).filter(s => !only.has(entryKey(s)));
+  const selectedItems = kept ? untouched(kept.selected_items) : [], left = kept ? untouched(kept.excluded) : [];
+  for (const [key, { usages, reason }] of [...chosen].sort((a, b) => cmpStr(a[0], b[0]))) {
+    if (unread.has(key)) continue;
+    const item = items.get(key), sys = item.origin === 'system' ? receipt.items.find(r => r.origin === item.path) : null;
+    const it = registered.get(key) ?? manifest.items.find(m => m.id === key);
+    const fields = sys ? {
+      kind: 'system', class: sys.role ?? null, version: sys.revision ?? `sha256:${sys.original_sha256.slice(0, 12)}`,
+      role: sys.role ?? null, ticket: sys.ticket ?? null, title: sys.title ?? null, revision: sys.revision ?? null,
+      authority: sys.authority ?? null, source_kind: sys.source_kind ?? sys.role ?? null,
+      original_path: sys.original_path, original_sha256: sys.original_sha256,
+      readable_path: sys.readable_path ?? null, readable_sha256: sys.readable_sha256 ?? null,
+      ...(sys.assets?.length ? { assets: sys.assets } : {}),
+    } : {
+      kind: it.kind, class: it.class, version: it.version,
+      original_path: shown(it.source.path), original_sha256: item.sha256,
+      reading_path: it.reading ? shown(it.reading.path) : null, reading_sha256: it.reading?.sha256 ?? null,
+      assets: (item.assets ?? it.assets ?? []).map(a => ({ path: shown(a.path), sha256: a.sha256 })),
+    };
+    for (const usage of usages) {
+      selectedItems.push({ key, path: item.path, ...fields, usage: fields.class === 'IMAGES' && usage === 'engineering' ? 'images_only' : usage, ...(reason ? { reason } : {}) });
+    }
+  }
+  // 依据照宿主返回的定位写，供之后重核和比对，不存用户原话
+  const { basis, origin_ref, question_ref = null, reply_ref = null, message_ref = null } = choice.data;
+  const decided = manifest.notes.source_selection?.image_decisions ?? [], redone = new Set((images ?? []).map(d => posix(d?.path)));
+  return {
+    locator: feature, basis, origin_ref, question_ref, question: basis === 'reply' ? choice.question : null, reply_ref, ...(message_ref ? { message_ref } : {}),
+    ...(receipt ? { receipt } : {}),
+    selected_items: selectedItems.sort((a, b) => cmpStr(entryKey(a), entryKey(b))), excluded: [...left, ...excluded.values()], unread: [...unread.values()],
+    image_decisions: only ? [...decided.filter(d => !redone.has(posix(d?.path))), ...images] : Array.isArray(images) ? images : decided,
+  };
 }
 
 export function previewSource(filePath) {

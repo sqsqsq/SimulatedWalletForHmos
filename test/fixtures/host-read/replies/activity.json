@@ -1,0 +1,15 @@
+{
+ "feature": "LOCAL-1",
+ "run_id": null,
+ "invoke_id": null,
+ "role": "work",
+ "subject_ref": "candidate-1",
+ "started_at": null,
+ "ended_at": null,
+ "actor": {
+  "agent": null,
+  "model": null
+ },
+ "framework_version": null,
+ "plugin_version": null
+}

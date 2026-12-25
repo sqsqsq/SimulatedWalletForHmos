@@ -59,12 +59,16 @@ process.emitWarning = (warning, ...rest) => {
 
 // 测试转译缓存（ts_transpile_cache.cjs）在命令行里经 NODE_OPTIONS 预载：拦每个进程第一次 require('ts-node')，拦完撤掉自己。
 // 宿主不带这份预载起（桥接把它放在 STORY_NODE_HOST_PRELOAD），每条请求开始时把 Module._load 复原、重新执行一次它，
-// 于是每条请求与一个新的命令行进程一样，第一次 require('ts-node') 被拦、之后照真的解析
+// 于是每条请求与一个新的命令行进程一样，第一次 require('ts-node') 被拦、之后照真的解析。
+// 扩展名处理函数同样复原：ts-node 每注册一次就在旧处理函数外再包一层，内联源码映射逐层放大，不复原会撑爆内存
 const pristineLoad = Module._load;
+const pristineExtensions = { ...Module._extensions };
 const preload = process.env.STORY_NODE_HOST_PRELOAD;
 const hostRequire = createRequire(import.meta.url);
 const freshPreload = () => {
   Module._load = pristineLoad;
+  for (const ext of Object.keys(Module._extensions)) if (!(ext in pristineExtensions)) delete Module._extensions[ext];
+  Object.assign(Module._extensions, pristineExtensions);
   if (!preload) return;
   delete Module._cache[hostRequire.resolve(preload)];
   hostRequire(preload);
@@ -125,6 +129,8 @@ async function run(request) {
     Object.assign(process.env, request.env ?? homeEnv);
     process.chdir(request.cwd ?? homeCwd);
     freshPreload();
+    // 企业对接脚本和宿主只读接口是 CommonJS，扩展用 require 加载：真实命令每次是新进程，这里也不能留上一条请求的旧件
+    for (const file of Object.keys(Module._cache)) if (/[\\/](?:devops[\\/]adapters[\\/]|harness[\\/]extension-read\.cjs$)/.test(file)) delete Module._cache[file];
     process.exitCode = undefined;
     process.stdout.write = capture(state.stdout);
     process.stderr.write = capture(state.stderr);

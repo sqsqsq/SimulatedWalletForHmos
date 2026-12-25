@@ -135,22 +135,14 @@ class MarkdownKeepsItsPictures(unittest.TestCase):
     APPENDIX = "# 附录\n\n## 口径\n\n![口径图](images/口径.png)\n"
     PICTURES = ("流程 (修订).png", "flow(v2).png", "口径.png")
 
+    #: 一份只引用了 `ref` 的正式设计（宿主公开回件的形状），问插件这份设计带到哪些材料
     ADOPTED = """
-    const [access, root, feature, ref] = process.argv.slice(1);
-    const BLUEPRINT = JSON.stringify({ blueprint_id: feature, provenance: { source_kind: 'requirement_material', source_ref: ref, evidence_strength: 'observed' } });
-    const fs = await import('node:fs');
-    const path = await import('node:path');
-    const file = path.join(root, 'doc', 'features', feature, 'blueprint', 'component-blueprint.yaml');
-    if (fs.existsSync(file)) throw new Error(`${file} 已有蓝图，探针不覆盖`);
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(file, BLUEPRINT);
-    const { readBlueprint } = await import(access);
-    const read = readBlueprint(root, feature, 'draft', feature);
-    fs.rmSync(file);
-    if (!fs.readdirSync(path.dirname(file)).length) fs.rmdirSync(path.dirname(file));
-    if (read.status !== 'ok') throw new Error(`蓝图读不过：${JSON.stringify(read.issues)}`);
-    const out = read.source_index;
-    process.stdout.write(JSON.stringify({ problems: out.problems, files: out.requirements[0].files.map(f => f.path) }));
+    const [adoption, root, feature, ref] = process.argv.slice(1);
+    const { resolveAdoptedMaterials } = await import(adoption);
+    const row = { path: ref, where: 'provenance', provenance: { source_kind: 'requirement_material', source_ref: ref }, design: false, sha256: null };
+    const design = { canonical_path: `doc/features/${feature}/blueprint/component-blueprint.yaml`, blueprint: { blueprint_id: feature }, sources: [], support: [row], conflicts: [], units: [] };
+    const out = resolveAdoptedMaterials(root, feature, { designRead: { status: 'ok', data: design } });
+    process.stdout.write(JSON.stringify({ problems: out.adopted_gaps, files: out.adoptedFiles.map(f => f.path) }));
     """
 
     def setUp(self) -> None:
@@ -316,9 +308,9 @@ class MarkdownKeepsItsPictures(unittest.TestCase):
 
         # 设计采用：说明的当前版本连同它链到的附录版本与图一起进采用集合，每一份都读得开
         ensure_framework(self.root)
-        access = (DEV_EXT / "base" / "hooks" / "shared" / "framework-access.mjs").resolve().as_uri()
+        adoption = (DEV_EXT / "base/skills/story/scripts/core/material-adoption.mjs").resolve().as_uri()
         ref = f"doc/features/MD90001/{self.reading_of('local:docs/说明.md').relative_to(self.feature_root).as_posix()}"
-        proc = subprocess.run(["node", "--input-type=module", "-e", self.ADOPTED, access, str(self.root), "MD90001", ref],
+        proc = subprocess.run(["node", "--input-type=module", "-e", self.ADOPTED, adoption, str(self.root), "MD90001", ref],
                               capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
         self.assertEqual(0, proc.returncode, proc.stderr)
         got = json.loads(proc.stdout)

@@ -1,14 +1,14 @@
 /**
- * 已采用材料与原型贡献只读查询（复用 material-inventory，不回引写入模块，不依赖宿主接入层）。
+ * 已采用材料、原型贡献和选用送达的只读查询。蓝图事实由调用方从宿主公开查询取得后传入。
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { markdownLinks } from '../../../../hooks/shared/markdown-links.mjs';
 import {
-  plainFeatureRoot, readTextOrNull, relDisplay, resolveAuthorizedPath,
+  plainFeatureRoot, readJsonOrNull, readTextOrNull, relDisplay, resolveAuthorizedPath, sameTicket,
 } from '../../../../hooks/shared/paths.mjs';
 import {
-  IMG_EXTS, fileDigest, posix, scanPendingInbox,
+  batchPieces, droppedImages, IMG_EXTS, fileDigest, posix,
 } from './material-inventory.mjs';
 
 function joinPosix(base, ref) {
@@ -19,9 +19,9 @@ function joinPosix(base, ref) {
 
 const normSha = s => String(s ?? '').replace(/^sha256:/, '');
 
-function normalizeManifest(m, featureRoot = null) {
+function normalizeManifest(m) {
   if (!m || typeof m !== 'object' || m.schema !== 1 || !Array.isArray(m.items)) {
-    return { schema: m?.schema ?? null, invalidSchema: true, items: null, sources: null, origins: null, materials: null, inbox: null, files: null, drafts: null };
+    return { schema: m?.schema ?? null, invalidSchema: true, items: null, sources: null, origins: null, materials: null, files: null, drafts: null };
   }
   const sources = [], origins = [], files = [], materials = [];
   for (const it of m.items) {
@@ -52,31 +52,177 @@ function normalizeManifest(m, featureRoot = null) {
     const last = d.versions?.at(-1);
     if (last?.readable?.path) files.push({ path: dp, role: 'text', sha256: last.current_sha256, source_id: `draft:${dp}`, kind: 'draft', version: last.version, components: last.components ?? [], reference: { path: last.readable.path, sha256: last.readable.sha256 } });
   }
-  return { schema: 1, digest: m.digest ?? null, items: m.items, sources, origins, materials, inbox: featureRoot ? scanPendingInbox(featureRoot, m.items) : [], files, drafts: m.drafts ?? {}, notes: m.notes ?? {} };
+  return { schema: 1, digest: m.digest ?? null, items: m.items, sources, origins, materials, files, drafts: m.drafts ?? {}, notes: m.notes ?? {} };
 }
 
 function readManifest(ctx) {
   if (!ctx.srcDir) return null;
   const text = readTextOrNull(path.join(ctx.srcDir, 'materials.json'));
   if (text === null) return null;
-  try { return normalizeManifest(JSON.parse(text.replace(/^\ufeff/, '')), ctx.featureRoot); } catch { return 'broken'; }
+  try { return normalizeManifest(JSON.parse(text.replace(/^\ufeff/, ''))); } catch { return 'broken'; }
 }
 
 /**
- * 基于已读取的蓝图 `source_index`（单一权威来源选择）与材料清单，确定性划分本需求已采用材料、未采用库存与原型/用图资产。
- * - 调用方已解析 `paths`（含 `featureRoot` 与 `featureRel`）时直接复用；未传时按普通单配置解析。
+ * 蓝图实际引用了本单材料索引里的哪些版本，连同它们带到的图和被合成的原稿。
+ * 引到会换版的位置、没登记的文件，或认不出是哪一版时记入 `problems`，不替设计方挑一版。
  */
-export function resolveAdoptedMaterials(projectRoot, feature, { designRead = null, storyText = null, featureRoot: explicitRoot = null } = {}) {
+/** 设计写明绑定的字节；公开查询给的是文件现在的摘要，两者不同就是换过版。 */
+const boundBytes = design => new Map((design?.blueprint?.discovery?.inputs?.current_scope_items ?? [])
+  .filter(i => i?.source_ref && i.source_sha256).map(i => [posix(i.source_ref).split('#')[0], i.source_sha256]));
+
+function adoptionOf(design, manifest, root, fRel) {
+  const problems = [], versionKey = r => `${r.source_id}@${r.version}`, at = p => `${fRel}/${p}`;
+  const bound = boundBytes(design);
+  const fileOf = r => ({ path: at(r.path), sha256: bound.get(at(r.path)) ?? `sha256:${r.sha256}`, role: r.role, source_id: r.source_id, version: r.version, kind: r.kind, dir: r.dir });
+  const rows = new Map();
+  for (const r of manifest.files) {
+    const group = rows.get(at(r.path)) ?? [];
+    if (!group.some(x => versionKey(x) === versionKey(r))) group.push(r);
+    rows.set(at(r.path), group);
+  }
+  const versionOf = r => manifest.sources.find(s => s.source_id === r.source_id)?.versions.find(v => v.version === r.version);
+  const reading = r => at((versionOf(r)?.readable ?? versionOf(r)?.original)?.path ?? r.path);
+  const isImage = group => group.every(r => r.role === 'image');
+  const ownImage = group => group.length === 1 && versionOf(group[0])?.original?.path === group[0].path;
+  const leaf = group => ({ ...fileOf(group[0]), dir: null, ...(group.length > 1 ? { source_id: null, version: null } : {}) });
+  const designDir = `${path.posix.dirname(posix(design.canonical_path))}/`;
+
+  const pick = (r, label, leaves) => {
+    const file = path.posix.normalize(posix(r.path).split('#')[0]), group = rows.get(file);
+    if (r.issue && !/^[a-z][a-z0-9+.-]*:/i.test(r.path)) problems.push(`${r.where} 引用的${label} ${r.path} 解析不了：${r.issue}——设计负责方补上这份文件或改正引用`);
+    if (!file.startsWith(`${fRel}/`) || (r.design && file.startsWith(designDir) && !group)) return null;
+    if (!group) {
+      problems.push(`${r.where} 引用的${label} ${file} 不是本单材料索引登记的文件（不在或没导入）——设计负责方按材料索引同步`);
+      return null;
+    }
+    const alias = group.find(x => x.reference);
+    if (alias) {
+      problems.push(`${r.where} 引用的${label} ${file} 是会换版的当前位置，不是依据：它此刻对应 ${at(alias.reference.path)}（${versionKey(alias)}）——设计负责方把引用改成这份稳定文件`);
+      return null;
+    }
+    const named = String(r.provenance?.source_revision ?? '').trim(), given = r.provenance?.material_version;
+    const match = /^(.+)@v?(\d+)$/i.exec(named);
+    const wanted = given !== undefined && given !== null && String(given).trim()
+      ? { source_id: group.length === 1 ? group[0].source_id : null, version: String(given).trim().replace(/^v/i, '') }
+      : match && manifest.files.some(x => x.source_id === match[1]) ? { source_id: match[1], version: match[2] } : null;
+    if (wanted) {
+      const hit = group.find(x => (!wanted.source_id || x.source_id === wanted.source_id) && String(x.version) === wanted.version);
+      if (!hit) {
+        problems.push(`${r.where} 引用的${label} ${file} 声明的材料版本 v${wanted.version} 与导入记录 ${group.map(x => `${x.source_id}@v${x.version}`).join('、')} 不一致——设计负责方改引实际已导入版本或先重新导入`);
+        return null;
+      }
+      if (!isImage(group) || ownImage(group)) return versionKey(hit);
+      if (!leaves.has(file)) leaves.set(file, leaf([hit]));
+      return null;
+    }
+    if (isImage(group) && !ownImage(group)) { if (!leaves.has(file)) leaves.set(file, leaf(group)); return null; }
+    if (group.length === 1) return versionKey(group[0]);
+    problems.push(`${r.where} 引用的${label} ${file} 是 ${group.map(versionKey).join('、')} 共用的留存，认不出是哪一版——设计负责方改引那一版的阅读稿：${[...new Set(group.map(reading))].join('、')}`);
+    return null;
+  };
+
+  const expand = (seed, leaves, report) => {
+    const keys = new Set(seed), queue = [...keys], files = [];
+    const follow = (key) => { if (!keys.has(key)) { keys.add(key); queue.push(key); } };
+    for (const key of queue) {
+      for (const r of manifest.files.filter(x => !x.reference && versionKey(x) === key)) {
+        files.push(fileOf(r));
+        (r.components ?? []).forEach(c => follow(String(c)));
+        if (!['text', 'raw'].includes(r.role) || !/\.md$/i.test(r.path)) continue;
+        for (const line of (readTextOrNull(path.join(root, ...at(r.path).split('/'))) ?? '').split(/\r?\n/)) {
+          for (const { target } of markdownLinks(line).links) {
+            if (!target || /^[a-z][a-z0-9+.-]*:/i.test(target) || /^[#/]/.test(target)) continue;
+            let to; try { to = path.posix.normalize(path.posix.join(path.posix.dirname(at(r.path)), decodeURIComponent(target.split(/[?#]/)[0]))); } catch { continue; }
+            const group = rows.get(to);
+            if (!group) continue;
+            if (group.some(x => x.reference)) { if (report) problems.push(`${at(r.path)} 链到会换版的当前位置 ${to}：稳定阅读稿要链当时那一份，重跑导入改写`); }
+            else if (isImage(group)) { if (!files.some(x => x.path === to) && !leaves.has(to)) leaves.set(to, leaf(group)); }
+            else group.forEach(x => follow(versionKey(x)));
+          }
+        }
+      }
+    }
+    for (const [file, f] of leaves) if (!files.some(x => x.path === file)) files.push(f);
+    return files;
+  };
+  const adopted = new Set(), conflicted = new Set(), leaves = new Map(), conflictLeaves = new Map();
+  for (const r of [...design.sources, ...design.support]) { const key = pick(r, '', leaves); if (key) adopted.add(key); }
+  for (const r of design.conflicts) { const key = pick(r, '冲突依据', conflictLeaves); if (key) conflicted.add(key); }
+  return { files: expand(adopted, leaves, true), conflictFiles: expand([...conflicted].filter(k => !adopted.has(k)), conflictLeaves, false), problems: [...new Set(problems)] };
+}
+
+/**
+ * 现选用的每件、每张图和用途，是不是真在设计者手里的那一批。还没有取材批次时 `delivered` 为 null。
+ * 续办没报错、摘要相同都不算送到：按来源、位置和字节逐件核批次里的实物。已经不用的件还留在那一批里，也算没送对。
+ */
+export function deliveredSelection(projectRoot, selection, external, featureRel) {
+  if (!selection || !external?.materialization) return { delivered: null, undelivered: [] };
+  const undelivered = [], miss = (key, reason) => undelivered.push({ key, reason }), result = () => ({ delivered: !undelivered.length, undelivered });
+  const doc = readJsonOrNull(path.join(projectRoot, external.materialization));
+  if (!sameTicket(projectRoot, external.locator, selection.locator)) miss(null, `现有的取材批次是为 ${external.locator} 取的`);
+  else if (!Array.isArray(doc?.items)) miss(null, `取材批次读不到：${external.materialization}`);
+  if (undelivered.length) return result();
+  const intact = (file, sha) => Boolean(file) && fileDigest(path.join(projectRoot, file.split('#')[0])) === normSha(sha);
+  // 只换成文来源时宿主沿用原工程批次，成文件在并列的另一批里，位置都从各自的批次目录算起
+  const batches = path.posix.dirname(path.posix.dirname(posix(external.materialization)));
+  const placeOf = file => path.posix.relative(batches, posix(file)).split('/').slice(1).join('/');
+  const handed = new Set((external.material_sources ?? []).map(posix)), papers = external.publication_sources ?? [];
+  const pictures = [...doc.items.flatMap(i => (i.origin?.images ?? []).map(x => ({ ...x, of: i.origin.name }))), ...(doc.standalone_images ?? [])];
+  /** 现选用认领过的批次文件，剩下的就是多出来的。 */
+  const claimed = new Set();
+  const holds = (rows, sha) => { for (const r of rows) claimed.add(r.path); return rows.length > 0 && rows.every(r => normSha(r.sha256) === sha && intact(r.path, sha)); };
+  const shown = (rows, sha) => holds(rows, sha) && rows.every(r => handed.has(r.path));
+  const pieces = batchPieces(selection, featureRel), engineering = new Map();
+  for (const { key, usage, picture, name, place, side, sha256, item_id: id, images } of pieces) {
+    if (usage === 'publication_only') {
+      if ([{ place, sha256 }, ...images].some(want => !holds(papers.filter(p => placeOf(p.path) === want.place), want.sha256))) miss(key, '成文来源里没有它，或缺图、不是选定的那一版');
+      continue;
+    }
+    if (picture || usage === 'images_only') {
+      const wanted = picture ? [{ sha256, rows: pictures.filter(p => (usage === 'images_only' ? placeOf(p.path) === place : p.source === name)) }]
+        : images.map(i => ({ ...i, rows: pictures.filter(p => placeOf(p.path) === i.place) }));
+      if (wanted.filter(w => !shown(w.rows, w.sha256)).length) miss(key, '选中的图没有送全，或不是选定的那一版');
+      continue;
+    }
+    engineering.set(name, key);
+    const parts = doc.items.filter(i => i.origin?.name === name), originals = papers.filter(p => placeOf(p.path) === `originals/${name}`);
+    if (!parts.length) { miss(key, '没有送到'); continue; }
+    if (parts.some(i => normSha(i.origin.sha256) !== sha256)) miss(key, '送的是旧版原件');
+    else if (id && parts.some(i => (i.origin.part ? i.item_id.replace(/-p\d+$/, '') : i.item_id) !== id)) miss(key, '送的是另一张单的原件');
+    else if (parts.some(i => i.origin.path && !intact(i.origin.path, sha256)) || (originals.length && !holds(originals, sha256))) miss(key, '批次里的原件被改过或不在了');
+    else if (new Set(parts.map(i => i.origin.part ?? 1)).size !== (parts[0].origin.total_parts ?? 1) || parts.some(i => !intact(i.source_ref, i.source_sha256))) miss(key, '批次里的阅读稿缺分片、被改过或不在了');
+    for (const i of images) if (!shown(pictures.filter(p => p.of === name && p.source === i.name), i.sha256)) miss(key, `随附图 ${i.path} 没送到，或送的是旧图`);
+  }
+  const keyOf = name => (name.startsWith('direct/') ? `direct:${name.slice(7)}` : name.startsWith('local-supplements/') ? `local:${name.slice(18)}` : pieces.find(p => p.name === name)?.key ?? `system:${name}`);
+  for (const name of new Set(doc.items.map(i => i.origin?.name ?? ''))) if (!engineering.has(name)) miss(keyOf(name), '已不作工程依据，正文仍在设计者那一批里');
+  for (const p of pictures.filter(x => !claimed.has(x.path) && (!x.of || engineering.has(x.of)))) {
+    // Word 里的图跟着那份 Word 走
+    const word = [...engineering.keys()].find(name => p.source?.startsWith(`${name}#`));
+    if (!word) miss(null, `图 ${p.source ?? p.path} 已不选用，仍在设计者那一批里`);
+    else if (!shown([p], normSha(p.sha256))) miss(engineering.get(word), `批次里的随附图 ${p.source} 被改过或不在了`);
+  }
+  for (const file of handed) if (!pictures.some(p => p.path === file)) miss(null, `${file} 不在这一批的清单里，却交给了设计者`);
+  for (const p of papers) if (!claimed.has(p.path)) miss(null, `${p.path} 已不选用，仍在成文来源里`);
+  return result();
+}
+
+/**
+ * 基于宿主给出的正式设计与材料清单，确定性划分本需求已采用材料、未采用库存与原型/用图资产。`designRead` 是 `blueprint` 查询的原样回件。
+ * - `featureRoot` 是材料所在的单据目录，未传时按普通单配置解析；`storyDir` 是正文所在目录，正文可以不和材料放在一起。
+ */
+export function resolveAdoptedMaterials(projectRoot, feature, { designRead = null, storyText = null, featureRoot: explicitRoot = null, storyDir = null } = {}) {
   const root = path.resolve(projectRoot || '.');
   const fRoot = explicitRoot ? resolveAuthorizedPath(root, [root], explicitRoot) : plainFeatureRoot(root, feature);
   const fRel = relDisplay(root, fRoot);
   const paths = { root, featureRoot: fRoot, featureRel: fRel };
-  const manifest = readManifest({ srcDir: path.join(paths.featureRoot, 'AR', 'story-src'), featureRoot: paths.featureRoot });
-  const reqs = Array.isArray(designRead?.source_index?.requirements) ? designRead.source_index.requirements : null;
-  const req = reqs ? (reqs.find(r => r?.requirement === feature) ?? null) : null;
-  const reqFiles = Array.isArray(req?.files) ? req.files : [];
-  const conflictFiles = Array.isArray(req?.conflictFiles) ? req.conflictFiles : [];
+  const manifest = readManifest({ srcDir: path.join(paths.featureRoot, 'AR', 'story-src') });
+  const design = designRead?.status === 'ok' ? designRead.data : null;
+  const adoption = design && manifest && manifest !== 'broken' && !manifest.invalidSchema ? adoptionOf(design, manifest, root, fRel) : { files: [], conflictFiles: [], problems: [] };
+  const { files: reqFiles, conflictFiles } = adoption;
   const adoptedGaps = [];
+  if (designRead && !['ok', 'missing'].includes(designRead.status)) {
+    adoptedGaps.push({ kind: 'design_source_error', feature, reason: `正式设计没有读到（${designRead.reason ?? designRead.status}），无法核对采用版本`, return_to: 'design' });
+  }
   const emptyResult = (extra = {}) => ({
     adoptedMaterials: [], inventoryMaterials: [], adoptedPrototypes: [], availablePrototypes: [],
     adoptedFiles: reqFiles, conflictFiles, meetings: [], manifestDigest: null,
@@ -89,28 +235,8 @@ export function resolveAdoptedMaterials(projectRoot, feature, { designRead = nul
     adoptedGaps.push({ kind: 'manifest_error', feature, reason: manifestError, return_to: 'story' });
     return emptyResult({ manifest_error: manifestError });
   }
-  if (!manifest) {
-    if (designRead && designRead.status && designRead.status !== 'ok') {
-      adoptedGaps.push({ kind: 'design_source_error', feature, reason: `蓝图来源读取异常：${designRead.status}`, return_to: 'design' });
-    }
-    return emptyResult();
-  }
-  if (designRead && designRead.status && designRead.status !== 'ok') {
-    adoptedGaps.push({ kind: 'design_source_error', feature, reason: `蓝图来源读取异常（${designRead.status}），无法核对 ${feature} 采用版本`, return_to: 'design' });
-  } else if (reqs && !req) {
-    adoptedGaps.push({
-      kind: 'missing_requirement_row',
-      feature,
-      reason: `source_index.requirements 中缺少 ${feature} 对应的正式采用行（保留原有材料索引，不以其他需求行冒替）`,
-      return_to: 'design',
-    });
-  }
-  for (const prob of designRead?.source_index?.problems ?? []) {
-    const msg = String(prob ?? '').trim();
-    if (msg && !adoptedGaps.some(g => g.reason === msg)) {
-      adoptedGaps.push({ kind: 'source_index_problem', feature, reason: msg, return_to: /materials\.json|材料索引/.test(msg) ? 'story' : 'design' });
-    }
-  }
+  if (!manifest) return emptyResult();
+  for (const reason of adoption.problems) adoptedGaps.push({ kind: 'source_index_problem', feature, reason, return_to: /材料索引/.test(reason) ? 'story' : 'design' });
   const seenReqFilePaths = new Set();
   for (const f of reqFiles) {
     if (!f?.path || f.reference) continue;
@@ -168,8 +294,8 @@ export function resolveAdoptedMaterials(projectRoot, feature, { designRead = nul
     for (const l of markdownLinks(line).links) {
       if (!l.image || !l.target || /^[a-z][a-z0-9+.-]*:/i.test(l.target) || /^[#/]/.test(l.target)) continue;
       let clean; try { clean = decodeURIComponent(l.target.split(/[?#]/)[0]); } catch { continue; }
-      const joined = joinPosix('AR', clean);
-      if (regImgFiles.has(joined)) storyImagePaths.add(joined);
+      const joined = joinPosix(storyDir ?? `${fRel}/AR`, clean), rel = joined.startsWith(relPrefix) ? joined.slice(relPrefix.length) : null;
+      if (regImgFiles.has(rel)) storyImagePaths.add(rel);
     }
   }
   const adoptedFileRels = new Set(reqFiles.map(f => (f?.path ? featRelOf(f.path) : '')).filter(Boolean));
@@ -181,7 +307,7 @@ export function resolveAdoptedMaterials(projectRoot, feature, { designRead = nul
     return exactAdopted?.readable?.path ? `${paths.featureRel}/${posix(exactAdopted.readable.path)}` : null;
   };
   const assetRows = (manifest.files ?? []).filter(isRealImageRow);
-  const bp = designRead?.blueprint ?? null;
+  const bp = design?.blueprint ?? null;
   const bpRefNotes = new Map();
   const nodeNoteByRef = new Map();
   const addRefNote = (rawRef, text) => {
@@ -285,8 +411,7 @@ export function resolveAdoptedMaterials(projectRoot, feature, { designRead = nul
             const intact = valid(evidencePath, proof.sha256);
             const sameRaw = proof.raw_sha256 === v.readable?.sha256;
             if (!sameRaw) gap(readingPath, '更正不属于本版会议原文');
-            const changed = designRead?.source_index?.sources.some(row =>
-              row.path.split('#')[0] === evidencePath && normSha(row.sha256) !== proof.sha256);
+            const bound = boundBytes(design).get(evidencePath), changed = bound && normSha(bound) !== proof.sha256;
             if (changed) gap(evidencePath, '登记更正与蓝图引用的版本不同，请核对所选原件');
             usable = originalOk && rawOk && sameRaw && intact && !changed;
           }
@@ -295,6 +420,8 @@ export function resolveAdoptedMaterials(projectRoot, feature, { designRead = nul
             originalPath: srcPath, rawPath: readingPath, evidencePath: usable ? evidencePath : null,
             adoptedCorrections: usable ? proof.adopted_corrections : [],
             draftChanged: Boolean(draft && draft !== proof?.corrections_sha256),
+            correctionsPath: relDisplay(paths.root, path.join(paths.featureRoot, v.dir, 'corrections.json')),
+            corrections_args: ['import', '--feature', feature, '--meeting-corrections', '--meeting', v.dir, '--json'],
           });
         }
       }
@@ -317,11 +444,12 @@ export function resolveAdoptedMaterials(projectRoot, feature, { designRead = nul
       used: true, source: 'blueprint', imageOnly: !parentAdopted, dedupByPath: true,
     });
   }
-  const excludedImages = (manifest.notes?.source_selection?.image_decisions ?? [])
-    .filter(d => d && d.disposition === 'excluded' && typeof d.path === 'string' && d.path.trim());
-  for (const dec of excludedImages) {
-    const decRel = featRelOf(dec.path);
-    if (storyImagePaths.has(decRel) || blueprintImagePaths.has(decRel)) {
+  // 排除按原件说，引用指向导入后的那份，两种写法都要认得
+  const usedImages = [...new Set([...storyImagePaths, ...blueprintImagePaths])];
+  for (const dec of manifest.notes?.source_selection?.image_decisions ?? []) {
+    const [named] = droppedImages([dec]);
+    if (!named) continue;
+    for (const decRel of usedImages.filter(p => [p, ...droppedImages([{ disposition: 'excluded', path: String(regImgFiles.get(p)?.source_id ?? '') }])].includes(featRelOf(named)))) {
       adoptedGaps.push({
         kind: 'excluded_image_referenced',
         feature,

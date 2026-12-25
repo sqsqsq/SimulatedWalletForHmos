@@ -1,38 +1,40 @@
 #!/usr/bin/env node
 import fs from 'node:fs';
 import path from 'node:path';
-import { extensionRoot, isValidFeatureId, resolveAuthorizedPath, relDisplay, sha256Hex } from '../../../../hooks/shared/paths.mjs';
+import { extensionRoot, isValidFeatureId, LEFTOVER_ENTERPRISE, readJsonOrNull, resolveAuthorizedPath, relDisplay, sha256Hex, sourceOf } from '../../../../hooks/shared/paths.mjs';
 import { resolveInitTarget, resolveProjectPaths } from '../../../../hooks/shared/feature-paths.mjs';
-import { findManagedDesignRequests, readBlueprint, readManagedDesignRequest, resolveStoryContext } from '../../../../hooks/shared/framework-access.mjs';
-import { MaterialError, inspectInboxInventory } from './material-inventory.mjs';
-import { acquire, findMatchingBatchReceipts, parseSessionUserId, readVerifiedBatchReceipt } from './material-batch.mjs';
-import { resolveAdoptedMaterials } from './material-adoption.mjs';
+import { confirmInteraction, findDraftOwner, publicationView, readBlueprint, readDelivery, resolveStoryContext } from '../../../../hooks/shared/framework-access.mjs';
+import { buildInventory, dataFormat, describeInventory, entryKey, MaterialError, scopeChanges, selectionScope } from './material-inventory.mjs';
+import { acquire, listBatchReceipts, readVerifiedBatchReceipt } from './material-batch.mjs';
+import { deliveredSelection, resolveAdoptedMaterials } from './material-adoption.mjs';
 import { importSources, previewSource, applyMeetingCorrections, retireSource, materializeScope } from './materials.mjs';
 import { checkFile } from './story-check.mjs';
-import { readingWork, switchView, structureSource } from './figures.mjs';
-import { publicationStatus, publish } from './publish.mjs';
+import { figureDrift, figureReader, readingWork, switchView } from './figures.mjs';
+import { historyRoots, publicationStatus, publish } from './publish.mjs';
 import { recordUsage, finalizeUsage } from './usage.mjs';
-import { updateInputs, updateRecord, updatePrepare, updateFeedback, updateApply, updateClose, updateRestore, updateStatusInventory } from './update.mjs';
+import { candidateTarget, handBack, limited, notVerified, updateInputs, updateRecord, updatePrepare, updateFeedback, updateApply, updateClose, updateRestore, updateStatusInventory } from './update.mjs';
 
 const COMMANDS = {
-  init: '<编号或目录> [--source-dir <目录>] [--out <批次目录>] [--session-ref <起始引用>]',
-  status: '--feature <编号> [--request-file <原请求>] [--session-ref <起始引用>] [--receipt <回执路径>]（只读，含真实输出根、盘点与本轮确认定位）',
-  import: '--feature <编号> [--session-ref <起始引用>] [--receipt <回执路径>] [--request-file <原请求>] [--data <差异JSON或文件> | --retire <相对键> | --meeting-corrections --meeting <路径> | --preview <文件> | --scope <JSON>]',
+  init: '<编号或目录> [--source-dir <目录>] [--out <批次目录>] [--request-file <原请求>]（给了原请求才返回材料问题）',
+  status: '--feature <编号> [--request-file <原请求> | --operation-ref <本次操作>] [--receipt <回执路径>]（只读，含材料盘点、要问用户的问题与五个结论）',
+  import: '--feature <编号> [--receipt <回执路径>] [--request-file <原请求> | --operation-ref <本次操作>] [--basis origin | --basis reply --question <实际问句> [--reply-ref <答复定位>] | --basis statement --message-quote <用户主动说的原话>|--message-ref <那句话的定位>] [--shown-inventory <提问时的盘点摘要>] [--confirm] [--data <差异JSON或文件> | --retire <相对键> | --meeting-corrections --meeting <路径> | --preview <文件> | --scope <JSON>]',
   check: '--feature <编号> [--request-file <原请求>] [--acceptance <JSON>]',
   view: '--feature <编号> [--request-file <原请求>] --mode status|prepare|mermaid|svg|toggle [--id <图号>] [--candidate <候选正文>] [--sync story|mirror]',
-  update: '--feature <编号> [--request-file <原请求>] [--update-id <本轮编号>] --action status|inputs|prepare|feedback|apply|close|restore [--session-ref <起始引用>] [--receipt <回执路径>] [--renumber] [--candidate <候选路径>] [--request <原话>] [--data <JSON或文件>]',
+  update: '--feature <编号> [--request-file <原请求>] [--update-id <本轮编号>] --action status|inputs|prepare|feedback|apply|close|restore [--operation-quote <发起更新的原话>] [--operation-ref <本次操作>] [--receipt <回执路径>] [--renumber] [--request <原话>] [--data <JSON或文件>]（inputs 开轮，close 只收 {"<路径>":{"kept":"<保留理由>"}}）',
   feedback: '--text <原话> 或标准输入（无需单号，定位目标仓反馈 Skill）',
-  publish: '--feature <编号> --status|--archive [--request-file <原请求>] [--sha256 <摘要>] [--selection-sha256 <集合摘要>] [--confirm-remote <JSON>]|--restore [--request-file <原请求>] [--archive-id <归档号>] [--cancel-conflict <版本>]',
-  usage: '--finalize (--feature <编号> --run-id <运行号> | --request-file <原请求> | --direct (--request-file <原请求>|--feature <编号>) --evidence <检查结果>) [--candidate <路径>]',
+  publish: '--feature <编号> [--request-file <原请求>] --status [--remote] [--attachments <点名附件清单>] | --archive [--sha256 <摘要>] [--selection-sha256 <集合摘要> [--confirm-remote <JSON>]] [--attachments <点名附件清单>] | --archive --archive-id <归档号> --recover-only | --archive --archive-id <归档号> --resume-paths <逗号分隔的件> --confirm-remote <JSON> | --restore [--archive-id <归档号>] [--confirm-remote <JSON> | --cancel-conflict <版本>]',
+  usage: '--finalize (--feature <编号> --run-id <运行号> | --request-file <原请求> | --feature <编号> | --direct --feature <编号> --evidence <检查报告>) [--candidate <路径>]',
 };
 
 const VALUE_FLAGS = new Set([
-  '--project-root', '--feature', '--source-dir', '--out', '--session-ref', '--receipt',
+  '--project-root', '--feature', '--source-dir', '--out', '--receipt',
   '--preview', '--meeting', '--retire', '--scope', '--blueprint', '--component',
   '--acceptance', '--mode', '--id', '--sync', '--expected-story-sha', '--expected-mirror-sha', '--update-id', '--action', '--request', '--data',
-  '--text', '--sha256', '--selection-sha256', '--confirm-remote', '--archive-id', '--cancel-conflict', '--request-file',
+  '--basis', '--question', '--reply-ref', '--message-quote', '--message-ref', '--shown-inventory', '--operation-ref', '--operation-quote',
+  '--text', '--sha256', '--selection-sha256', '--confirm-remote', '--archive-id', '--cancel-conflict', '--attachments', '--resume-paths', '--request-file',
   '--run-id', '--evidence', '--candidate', '--agent', '--model',
 ]);
+const SWITCHES = new Set(['--help', '--json', '--confirm', '--status', '--remote', '--archive', '--recover-only', '--restore', '--finalize', '--direct', '--renumber', '--recover-mirror', '--meeting-corrections']);
 
 const FORBIDDEN_USAGE_FLAGS = new Set([
   '--spent', '--duration', '--seconds', '--success', '--author', '--committer', '--steps', '--elapsed',
@@ -46,7 +48,7 @@ function fail(rule, observed, file = '', extra = {}) {
 }
 
 function parseArgs(argv) {
-  const positionals = [], flags = new Set(), values = new Map();
+  const positionals = [], flags = new Set(), values = new Map(), unknown = [];
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
     if (a === '-h' || a === '--help') {
@@ -54,7 +56,7 @@ function parseArgs(argv) {
     } else if (a.startsWith('--')) {
       const next = argv[i + 1];
       if (VALUE_FLAGS.has(a)) {
-        if (next !== undefined && (a === '--text' || !next.startsWith('--'))) {
+        if (next !== undefined && (['--text', '--question', '--message-quote', '--operation-quote', '--request'].includes(a) || !next.startsWith('--'))) {
           values.set(a, next);
           i += 1;
         } else {
@@ -62,12 +64,21 @@ function parseArgs(argv) {
         }
       } else {
         flags.add(a);
+        if (!SWITCHES.has(a)) unknown.push(a);
       }
     } else {
       positionals.push(a);
     }
   }
-  return { cmd: positionals[0] || null, positionals, flags, values };
+  return { cmd: positionals[0] || null, positionals, flags, values, unknown };
+}
+
+/** 正文与图源不一致时两个同步方向各一条命令，带当前两侧摘要；看过两边再选一条，不用自己拼。 */
+function syncCommands(feature, values, drifts, storyRel = null) {
+  const request = values.get('--request-file');
+  const command = (d, side) => ['view', '--feature', feature, ...(request ? ['--request-file', request] : []), ...(storyRel ? ['--candidate', storyRel] : []),
+    '--mode', 'prepare', '--id', d.id, '--sync', side, '--expected-story-sha', d.story_sha256, '--expected-mirror-sha', d.mirror_sha256, '--json'];
+  return drifts.map(d => ({ id: d.id, sync_commands: { story: command(d, 'story'), mirror: command(d, 'mirror') } }));
 }
 
 const emit = (payload, jsonMode, text = null) => process.stdout.write(jsonMode || !text ? `${JSON.stringify(payload)}\n` : text);
@@ -92,7 +103,7 @@ function formatInitText(res, fallbackId) {
   for (const img of res.images ?? []) lines.push(`图片 ${img.path} sha256=${img.sha256}`);
   for (const review of res.reviews ?? []) lines.push(`回流待核 ${review.path} sha256=${review.sha256}`);
   for (const m of res.missing ?? []) lines.push(`缺项 ${m.kind} ${m.reason}`);
-  if (res.remote_baseline) lines.push(`远端基线 ${res.remote_baseline.revision} sha256=${res.remote_baseline.sha256}`);
+  if (res.remote_baseline) lines.push(res.remote_baseline.kind === 'absent' ? '平台上还没有本单正文' : `远端基线 ${res.remote_baseline.revision} sha256=${res.remote_baseline.sha256}`);
   if (res.baseline_gap) lines.push(res.baseline_gap);
   if (!res.ok) lines.push(`${res.reason} ${res.unlock_condition}`);
   return `${lines.join('\n')}\n`;
@@ -126,54 +137,104 @@ function resolveFeedbackHandoff(projectRoot, rawMessage) {
   };
 }
 
-function readRequestSessionRef(projectRoot, requestFile) {
-  const raw = String(requestFile ?? '').trim();
-  if (!raw) return null;
-  try {
-    const abs = resolveAuthorizedPath(projectRoot, [projectRoot], raw);
-    if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) return null;
-    const doc = JSON.parse(fs.readFileSync(abs, 'utf8'));
-    const ref = doc?.intake_context?.session_ref ?? doc?.intake_context?.design_intent?.evidence?.session_ref ?? null;
-    return typeof ref === 'string' && ref.trim() ? ref.trim() : null;
-  } catch {
-    return null;
-  }
+/** 本次操作的起点：原请求或宿主给过的操作定位，二选一。都没给返回 null。 */
+function startOf(values) {
+  const request_file = values?.get('--request-file') || null, operation_ref = values?.get('--operation-ref') || null;
+  if (request_file && operation_ref) throw new Error('--request-file 与 --operation-ref 只能给一个：开发用原请求，独立更新用本次操作');
+  return request_file ? { request_file } : operation_ref ? { operation_ref } : null;
+}
+const startArgs = start => (start?.request_file ? ['--request-file', start.request_file] : start?.operation_ref ? ['--operation-ref', start.operation_ref] : []);
+/** 选用记录凭的是哪句话，用来向宿主重核。 */
+const saidIn = s => ({ basis: s.basis, ...(s.basis === 'reply' ? { question_ref: s.question_ref, ...(s.reply_ref ? { reply_ref: s.reply_ref } : {}) } : s.basis === 'statement' ? { message_ref: s.message_ref } : {}) });
+/** 续办原请求时交给宿主的定位。摘要只说明选了什么，让宿主看得出同一句话下选择变过、要重新取材，不代表用户批准，也不代表已经送到。 */
+const interactionOf = s => ({ ...saidIn(s), selection_sha256: selectionScope(s).sha256 });
+
+/** 已有选用记录还算不算数：用记录里的整组定位向宿主重核，只有同一起点才沿用。 */
+function reviewSelection(projectRoot, feature, selection, start) {
+  if (!selection.basis) return { status: 'unverified', reason: '这份选用没有核实依据，其中的件、用途和排除理由只作候选' };
+  if (!start) return { status: 'not_checked', reason: '没有给出原请求或本次操作，未重核' };
+  const got = confirmInteraction(projectRoot, { subject_ref: feature, ...start, ...saidIn(selection) });
+  if (got.status !== 'ok') return { status: got.status, reason: got.reason };
+  return got.data.origin_ref === selection.origin_ref ? { status: 'ok' } : { status: 'other_commission', reason: '这是另一次委托定下的选择，本次要重新确认' };
 }
 
-function buildConfirmationHandoff(projectRoot, feature, paths, { sessionRef = null, explicitReceipt = null, inventory = null, initMissing = [] } = {}) {
-  const inv = inventory ?? inspectInboxInventory(projectRoot, feature, { featureDir: paths.featureRoot });
-  let receiptInfo = null;
-  let receiptError = null;
-  let receiptCandidates = null;
-  if (explicitReceipt) {
-    const checked = readVerifiedBatchReceipt(projectRoot, paths.featureRoot, feature, explicitReceipt, { expectedSessionRef: sessionRef || null });
-    if (checked.ok) receiptInfo = checked.receipt;
-    else receiptError = checked.error;
-  } else if (sessionRef) {
-    const found = findMatchingBatchReceipts(projectRoot, paths.featureRoot, feature, sessionRef);
-    if (found.matches.length === 1) receiptInfo = found.matches[0];
-    else if (found.matches.length > 1) receiptCandidates = found.matches.map(m => m.project_path);
-    else if (found.invalid.length) receiptError = found.invalid.map(i => `${i.path}（${i.reason}）`).join('；');
+/** 重核不出“仍然有效”时怎么办。两种都不让用户重答：一种拿更正的话重核，一种等读口恢复。 */
+const HELD = {
+  stale: { reason: 'selection_corrected', recovery: '用户更正过。那句话是他主动说的，用 selection.amend_args 核它并重新导入。是在回答某道题，就按那道题核。不让用户重答。' },
+  unavailable: { reason: 'selection_unverified', recovery: '本次没能重核，已有选用和材料都保留。恢复原对话记录或宿主读口后用同一组定位再核，不让用户重答。' },
+};
+
+/** 本单现有的材料、已有的选用记录和它采用的那一批系统件。各入口都从这里取同一份盘点。 */
+function takeInventory(projectRoot, feature, paths, receiptPath = null) {
+  const selection = readJsonOrNull(paths.materialsPath)?.notes?.source_selection ?? null;
+  const wanted = receiptPath ?? selection?.receipt?.project_path ?? null;
+  const checked = wanted ? readVerifiedBatchReceipt(projectRoot, paths.materialRoot, feature, wanted) : null, receipt = checked?.ok ? checked.receipt : null;
+  return { selection, checked, receipt, inventory: buildInventory(projectRoot, { feature, featureRoot: paths.materialRoot, receipt }) };
+}
+
+/** 选定以后新到或换过、还没有取舍的件。随附图跟着正文，正文没动只换了图时才单独列出。 */
+function unhandled(inventory, selection) {
+  const known = new Set([...(selection?.selected_items ?? []), ...(selection?.excluded ?? []), ...(selection?.unread ?? [])].map(entryKey));
+  const fresh = new Set(inventory.items.filter(i => i.state === 'pending').map(i => i.key));
+  return inventory.items.filter(i => (fresh.has(i.key) || !known.has(i.key)) && i.state !== 'unknown' && !i.same_as && !i.edited_from
+    && (!i.attached_to || (fresh.has(i.key) && !fresh.has(i.attached_to))));
+}
+
+/**
+ * 材料现状。给了本次起点时另附要告诉用户的 `facts`、要问的那一行 `ask` 和得到答复后运行的导入参数。
+ * 已经选定、材料也没变就不再问；只有新到或换过的件就只问它们；用户更正过或暂时核不了时也不重问。
+ */
+function inventoryView(projectRoot, feature, paths, { start = null, receiptPath = null, external = null } = {}) {
+  const { selection, checked, receipt, inventory } = takeInventory(projectRoot, feature, paths, receiptPath);
+  const out = { inventory, ...(checked && !checked.ok ? { receipt_error: checked.error } : {}) };
+  // 取过件却没指明用哪一批：列出来各给一条命令，不替人取最新的
+  const batches = receipt ? [] : listBatchReceipts(projectRoot, paths.materialRoot);
+  if (batches.length) out.receipt_candidates = batches.map(b => ({ ...b, status_args: ['status', '--feature', feature, ...startArgs(start), '--receipt', b.path, '--json'] }));
+  let fresh = null, held = null;
+  if (selection) {
+    const review = reviewSelection(projectRoot, feature, selection, start);
+    out.selection = { ...review, ...(start ? { amend_args: ['import', '--feature', feature, ...(receipt ? ['--receipt', receipt.project_path] : []), ...startArgs(start), '--basis', 'statement', '--message-quote', '<用户主动说的原话>', '--confirm',
+      '--data', '{"arrived":[],"overrides":[],"excluded":[],"image_decisions":[]}（只写原话点到的件，每件带 path 和 quote）', '--json'] } : {}), ...(selection.basis ? { source_interaction: interactionOf(selection) } : {}), ...deliveredSelection(projectRoot, selection, external, paths.materialRel) };
+    const news = unhandled(inventory, selection);
+    if (review.status === 'ok') { if (!news.length) return { ...out, confirmation_handoff: null }; fresh = news; }
+    held = HELD[review.status] ?? null;
   }
-  const nextArgs = ['import', '--feature', feature];
-  if (sessionRef) nextArgs.push('--session-ref', sessionRef);
-  if (receiptInfo?.project_path) nextArgs.push('--receipt', receiptInfo.project_path);
-  nextArgs.push('--json');
-  const receiptMissing = receiptInfo?.missing ?? initMissing ?? [];
+  if (!start) return out;
+  if (!receipt && batches.length && !held) held = { reason: 'receipt_required', recovery: '本单取过件，请从 receipt_candidates 里选定这次用的那一批再看问题。' };
+  const { facts, ask } = describeInventory(inventory, fresh), shown = inventory.inventory_sha256;
   return {
-    session_ref: sessionRef,
-    user_id: sessionRef ? parseSessionUserId(sessionRef) : null,
-    inbox_rel: `${paths.featureRel}/inbox`,
-    receipt_path: receiptInfo?.project_path ?? null,
-    ...(receiptCandidates ? { receipt_ambiguous: receiptCandidates } : {}),
-    ...(receiptError ? { receipt_error: receiptError } : {}),
-    arrived_system: (receiptInfo?.items ?? []).map(it => ({ origin: it.origin, role: it.role, ticket: it.ticket, revision: it.revision, sha256: it.original_sha256, status: it.status })),
-    inbox_items: inv.items,
-    pending: inv.items.filter(it => it.state === 'pending'),
-    excluded: inv.items.filter(it => it.state === 'excluded'),
-    missing: [...receiptMissing, ...inv.missing, ...inv.gaps],
-    next_import_args: nextArgs,
+    ...out,
+    confirmation_handoff: {
+      facts, inventory_sha256: shown, ask: held ? null : ask, ...(held ?? {}),
+      next_import_args: held ? null : ['import', '--feature', feature, ...(receipt ? ['--receipt', receipt.project_path] : []), ...startArgs(start),
+        '--basis', 'reply', '--question', ask, '--shown-inventory', shown, '--json'],
+      ...(held ? {} : { data_format: dataFormat(inventory) }),
+    },
   };
+}
+
+const RECOVER = {
+  missing: '用户还没有回答这道题。等原问题的答复，不当成“不补”。',
+  invalid: '按 issues 列出的候选问题、答复或发言重核，连发两句时指定最后一句。用户是在回答某道题就用 reply，没被问就说的才用 statement。确有歧义时只澄清那一部分。',
+  stale: '用户后来更正过，就拿更正的那句去核；只是连发了两句，就改指最后一句。不让用户重答。',
+  unavailable: '材料已整理，选择尚未核实。回到持有原对话的主会话，或等宿主读口恢复后用同一组参数重跑，不让用户重答。',
+};
+
+/** 向宿主核实用户那句话。他说过没有、说的是不是本单由宿主判断，这里不再从字面另判一次；范围定没定由 `--confirm` 表达。 */
+function verifyChoice(projectRoot, feature, flags, values) {
+  const basis = values.get('--basis') || null, question = values.get('--question') || null, confirm = flags.has('--confirm');
+  const quote = values.get('--message-quote') || null, message = values.get('--message-ref') || null;
+  if (!basis) {
+    if (confirm || question || quote || message || values.has('--reply-ref')) throw new MaterialError('要写成选择，先用 --basis origin、reply 或 statement 说明核哪句话');
+    return null;
+  }
+  const start = startOf(values);
+  if (!['origin', 'reply', 'statement'].includes(basis)) throw new MaterialError('--basis 只有 origin（原委托）、reply（本题答复）和 statement（用户没被问就主动说的）');
+  if (!start) throw new MaterialError('核实用户的话要给出起点：--request-file 或 --operation-ref');
+  if (basis === 'reply' && !question) throw new MaterialError('--basis reply 要用 --question 写明实际展示给用户的那一句');
+  if (basis === 'statement' && !quote === !message) throw new MaterialError('--basis statement 要用 --message-quote 给出用户主动说的原话，或用 --message-ref 给出核过的定位，只给一个');
+  const got = confirmInteraction(projectRoot, { subject_ref: feature, ...start, basis, ...(basis === 'reply' ? { question_ref: question, reply_ref: values.get('--reply-ref') } : { message_quote: quote, message_ref: message }) });
+  return { status: got.status, data: got.data, reason: got.reason, issues: got.issues, question, confirm, shown: values.get('--shown-inventory') || null };
 }
 
 function handleInit(projectRoot, feature, values, jsonMode) {
@@ -182,7 +243,7 @@ function handleInit(projectRoot, feature, values, jsonMode) {
     sourceDir: values.get('--source-dir') || null,
     outDir: values.get('--out') || null,
   });
-  const sessionRef = values.get('--session-ref') || null;
+  const start = startOf(values);
   const res = acquire(
     {
       projectRoot,
@@ -190,33 +251,19 @@ function handleInit(projectRoot, feature, values, jsonMode) {
       locator: target.locator,
       kind: target.kind,
       ...(target.sourceDir ? { sourceDir: target.sourceDir } : {}),
+      ...(target.kind === 'local' ? {} : { historyRoots: historyRoots(projectRoot, target.feature, null) }),
     },
     target.destDir,
-    { allowedRoots: [projectRoot], saveBatchReceipt: target.kind !== 'local', sessionRef },
+    { allowedRoots: [projectRoot], saveBatchReceipt: target.kind !== 'local' },
   );
-  let payload = res;
-  if (sessionRef && target.feature) {
-    const paths = resolveProjectPaths(projectRoot, target.feature);
-    const inventory = inspectInboxInventory(projectRoot, target.feature, { featureDir: paths.featureRoot });
-    payload = {
-      ...res,
-      inventory,
-      confirmation_handoff: buildConfirmationHandoff(projectRoot, target.feature, paths, {
-        sessionRef,
-        explicitReceipt: res.batch_receipt_path || null,
-        inventory,
-        initMissing: res.missing ?? [],
-      }),
-    };
-  }
+  const payload = start && target.feature
+    ? { ...res, ...inventoryView(projectRoot, target.feature, resolveProjectPaths(projectRoot, target.feature), { start, receiptPath: res.batch_receipt_path || null }) }
+    : res;
   emit(payload, jsonMode, formatInitText(res, target.feature ?? target.locator));
   return res.ok ? 0 : 1;
 }
 
 function handleImport(projectRoot, feature, paths, flags, values, jsonMode) {
-  if (values.has('--caption-image') || flags.has('--caption-image') || values.has('--caption') || values.has('--unused') || flags.has('--used')) {
-    throw new MaterialError('import 不支持 --caption-image / --caption / --unused / --used 参数：原型行为与范围归属由设计与采用来源体现');
-  }
   if (flags.has('--meeting-corrections')) {
     emit(applyMeetingCorrections(projectRoot, feature, { meeting: values.get('--meeting') || null }), jsonMode);
     return 0;
@@ -231,13 +278,23 @@ function handleImport(projectRoot, feature, paths, flags, values, jsonMode) {
     return 0;
   }
   const selectionData = values.has('--data') ? readJsonArg(values.get('--data'), projectRoot) : null;
-  const sessionRef = values.get('--session-ref') || (values.get('--request-file') ? readRequestSessionRef(projectRoot, values.get('--request-file')) : null);
-  const receiptPath = values.get('--receipt') || null;
+  const receiptPath = values.get('--receipt') || null, choice = verifyChoice(projectRoot, feature, flags, values);
   try {
-    return importSources(projectRoot, feature, { selectionData, sessionRef, receiptPath });
+    const res = importSources(projectRoot, feature, { featureDir: paths.materialRoot, selectionData, receiptPath, choice });
+    const batches = receiptPath ? [] : listBatchReceipts(projectRoot, paths.materialRoot).filter(b => b.path !== res.source_selection?.receipt?.project_path);
+    if (batches.length) res.receipt_candidates = batches;
+    if (!choice) return res;
+    const { confirmation, source_selection: selection } = res, request = values.get('--request-file');
+    if (confirmation.status !== 'ok') confirmation.recovery = RECOVER[confirmation.status];
+    if (confirmation.applied) {
+      const delivery = request ? readDelivery(projectRoot, request) : null;
+      Object.assign(confirmation, { source_interaction: interactionOf(selection) }, deliveredSelection(projectRoot, selection, delivery?.data?.external_source, paths.materialRel));
+      if (confirmation.delivered === false) confirmation.recovery = '新选的件还没到设计者手里，先停依赖它的设计。带 source_interaction 续办原请求，再跑 status 看到 delivered 为 true 才接着做。';
+    }
+    return res;
   } catch (error) {
     if (error instanceof MaterialError && error.details?.rule === 'import_classification_required') {
-      const classifyPath = relDisplay(projectRoot, path.join(paths.featureRoot, 'inbox', '.classify.json'));
+      const classifyPath = relDisplay(projectRoot, path.join(paths.materialRoot, 'inbox', '.classify.json'));
       const guide = relDisplay(projectRoot, path.join(extensionRoot(projectRoot), 'devops/base/skills/story/rules/inbox_import.md'));
       const unclassified = Array.isArray(error.details.unclassified) ? error.details.unclassified : [];
       return fail('import_classification_required', error.message, classifyPath, {
@@ -251,196 +308,147 @@ function handleImport(projectRoot, feature, paths, flags, values, jsonMode) {
   }
 }
 
-function handleStatus(projectRoot, feature, paths, values, ctx = null) {
+const queryNote = ctx => (ctx?.query ? { request_query: { status: ctx.query.status, reason: ctx.query.reason, ...(ctx.query.recovery ? { recovery: ctx.query.recovery } : {}) } } : {});
+const relatedNote = ctx => (ctx?.related?.length ? { related_requests: ctx.related.map(r => ({ request_file: r.request_file, subject_id: r.subject_id, locator: r.locator, output_root: r.output_root, pending_operation_id: r.pending_operation_id, match_reason: r.match_reason })) } : {});
+const readDesign = (projectRoot, feature, paths) => (fs.existsSync(paths.blueprintPath) ? readBlueprint(projectRoot, feature) : null);
+
+function handleStatus(projectRoot, feature, paths, values, ctx) {
   const storyExists = fs.existsSync(paths.storyPath);
+  const origin = sourceOf(projectRoot, feature);
+  const originNote = origin.reason ?? (origin.leftover ? LEFTOVER_ENTERPRISE : null);
   const status = {
     ok: true,
     feature,
-    source: paths.source,
+    source: origin.kind,
+    ...(originNote ? { source_note: originNote } : {}),
     output_root: paths.featureRel,
     story_path: relDisplay(projectRoot, paths.storyPath),
     story: storyExists,
     ...(storyExists ? { story_sha256: sha256Hex(fs.readFileSync(paths.storyPath)) } : {}),
   };
-  if (ctx?.reason === 'ambiguous_request') {
-    status.ambiguous = true;
-    status.candidates = ctx.candidates;
-  } else {
-    status.inventory = inspectInboxInventory(projectRoot, feature, { featureDir: paths.featureRoot });
-    const reqSessionRef = values?.get('--session-ref')
-      || (values?.get('--request-file') ? readRequestSessionRef(projectRoot, values.get('--request-file')) : null)
-      || (ctx?.detail?.request_file ? readRequestSessionRef(projectRoot, ctx.detail.request_file) : null);
-    const explicitReceipt = values?.get('--receipt') || null;
-    if (reqSessionRef || explicitReceipt) {
-      status.confirmation_handoff = buildConfirmationHandoff(projectRoot, feature, paths, {
-        sessionRef: reqSessionRef,
-        explicitReceipt,
-        inventory: status.inventory,
-      });
-    }
+  if (!ctx.ok) return { ...status, ambiguous: true, candidates: ctx.candidates };
+  const { delivery } = ctx;
+  Object.assign(status, inventoryView(projectRoot, feature, paths, { start: startOf(values), receiptPath: values.get('--receipt') || null, external: delivery?.external_source ?? null }));
+  if (ctx.request_file) {
+    status.request = {
+      request_file: ctx.request_file, subject_id: ctx.subject_id, locator: ctx.row?.locator ?? null, output_root: ctx.output_root,
+      ...(delivery ? { origin_gap: delivery.origin_gap, design_intent: delivery.design_intent, external_source: delivery.external_source, document: delivery.publication.document, ...delivery.request } : {}),
+    };
   }
-  const explicitRequest = values?.get('--request-file') || null;
-  const hasFramework = fs.existsSync(path.join(projectRoot, 'framework', 'harness', 'package.json'));
+  Object.assign(status, { conclusions: publicationView(delivery) }, queryNote(ctx), relatedNote(ctx));
 
-  // 1) 受管状态先认已解析的同一原生请求与实际准入，避免按 feature 重查另一主体
-  const formatManagedEntry = (row, detail) => ({
-    request_file: detail.request_file,
-    subject_id: row.subject_id,
-    locator: row.locator,
-    origin_request: row.origin_request ?? null,
-    design_intent: detail.design_intent ?? null,
-    policy: detail.policy ?? null,
-    output_root: detail.output_root,
-    document_path: detail.document_path,
-    external_source: detail.external_source,
-    source_refs: detail.source_refs,
-    material_sources: detail.material_sources,
-    publication_sources: detail.external_source?.publication_sources ?? [],
-    publication: detail.publication,
-    completion: detail.completion,
-    archive_pending: detail.archive_pending,
-    origin_gap: detail.origin_gap,
-  });
-  if (ctx?.managed && ctx.row && ctx.detail) {
-    status.managed = { requests: [formatManagedEntry(ctx.row, ctx.detail)] };
-  } else if (hasFramework) {
-    try {
-      const reqs = findManagedDesignRequests(projectRoot, { feature, requestFile: explicitRequest });
-      if (reqs.length) {
-        status.managed = {
-          requests: reqs.map(row => {
-            const bpId = row.subject_id || row.locator || feature;
-            try {
-              const detail = readManagedDesignRequest(projectRoot, { blueprintId: bpId, requestFile: row.request_file });
-              return formatManagedEntry(row, detail);
-            } catch (e) {
-              return { request_file: row.request_file, subject_id: row.subject_id, locator: row.locator, error: String(e?.message ?? e) };
-            }
-          }),
-        };
-      }
-    } catch (e) {
-      status.managed_error = String(e?.message ?? e);
-    }
-  }
-
-  const designRead = hasFramework && fs.existsSync(paths.blueprintPath) ? readBlueprint(projectRoot, feature) : null;
-  if (designRead) status.design_admitted = designRead.admitted === true;
-
-  // 2) 独立导入索引仅在存在 AR/story-src/materials.json 时读取，与受管状态严格分开
+  const designRead = readDesign(projectRoot, feature, paths);
+  if (designRead) Object.assign(status, { design_admitted: designRead.data?.admitted ?? null, ...(designRead.status === 'ok' ? {} : { design_query: designRead.reason }) });
+  // 独立导入索引仅在存在 AR/story-src/materials.json 时读取，与受管状态严格分开
   if (!fs.existsSync(paths.materialsPath)) return status;
   const storyText = storyExists ? fs.readFileSync(paths.storyPath, 'utf8') : null;
-  const { meetings, adopted_gaps, conflictFiles } = resolveAdoptedMaterials(projectRoot, feature, { designRead, storyText, featureRoot: paths.featureRoot });
-  return { ...status, meetings, adopted_gaps, conflictFiles, design_admitted: designRead?.admitted === true };
+  const { meetings, adopted_gaps, conflictFiles } = resolveAdoptedMaterials(projectRoot, feature, { designRead, storyText, featureRoot: paths.materialRoot, storyDir: `${paths.featureRel}/AR` });
+  return { ...status, meetings, adopted_gaps, conflictFiles };
 }
 
-function buildUpdateHostContext(projectRoot, feature, paths, ctx) {
-  let designRead = null;
-  if (fs.existsSync(path.join(projectRoot, 'framework', 'harness', 'package.json'))) {
-    try { designRead = readBlueprint(projectRoot, feature, 'draft'); } catch { designRead = null; }
-  }
-  const detail = ctx?.detail ?? null;
-  const reqFile = ctx?.row?.request_file ?? detail?.request_file ?? null;
-  const pub = detail?.publication ?? null;
-  const comp = detail?.completion ?? null;
-  const pubDoc = detail?.publication_doc ?? null;
-  const recordedDocSha = pubDoc?.draft?.document?.sha256 ?? null;
-  const diskStorySha = fs.existsSync(paths.storyPath) ? sha256Hex(fs.readFileSync(paths.storyPath)) : null;
-  const draftMatches = recordedDocSha && diskStorySha ? diskStorySha === recordedDocSha : null;
-  const reviewStatus = pubDoc?.review?.verdict?.status ?? null;
-  const sameEditionVerified = Boolean(
-    pub?.review_required === true && comp?.complete === true && draftMatches === true && reviewStatus === 'ready',
-  );
+/** 这次更新要问宿主和盘点的事，各动作共用一份：盘点、原请求、材料定没定、稿归谁。 */
+function updateHost(projectRoot, feature, paths, values, ctx) {
+  const receiptPath = values.get('--receipt') || null, given = values.get('--operation-ref') || null, delivery = ctx?.delivery ?? null, p = delivery?.publication;
+  const { selection, inventory } = takeInventory(projectRoot, feature, paths, receiptPath), designRead = readDesign(projectRoot, feature, paths);
+  const reviewed = new Map();
+  let owner = null;
+  /** 更新的起点是本次操作，不拿这张单以前的开发请求代替。给了定位就不再查一次。 */
+  const operation = () => {
+    const began = given ? null : confirmInteraction(projectRoot, { subject_ref: feature, basis: 'operation', operation_quote: values.get('--operation-quote') });
+    return given ? { ref: given } : began.status === 'ok' ? { ref: began.data.operation_ref } : { ref: null, reason: began.reason };
+  };
+  const view = ({ ref, reason }) => {
+    const out = inventoryView(projectRoot, feature, paths, { start: ref ? { operation_ref: ref } : null, receiptPath });
+    if (!ref) {
+      out.confirmation_handoff = { facts: describeInventory(inventory).facts, inventory_sha256: inventory.inventory_sha256, ask: null, next_import_args: null, reason: 'operation_origin_unavailable',
+        detail: reason, recovery: '缺的是本次操作的起点，不是用户的答复。发起更新的那句话不是最后一句时，用 --operation-quote 给出它的原话重跑。' };
+    }
+    return { ...out, ...(ref ? { operation_ref: ref } : {}) };
+  };
   return {
-    request_file: reqFile,
-    subject_id: ctx?.row?.subject_id ?? ctx?.subject_id ?? feature,
-    ambiguous_request: ctx?.ok === false && ctx?.reason === 'ambiguous_request',
-    candidates: ctx?.candidates ?? null,
-    design_status: designRead?.status ?? 'absent',
-    design_admitted: designRead?.status === 'ok' ? designRead.admitted === true : null,
-    canonical_cu_ids: Array.isArray(designRead?.units) ? designRead.units.map(u => u.id ?? u.change_unit_id).filter(Boolean) : [],
-    origin_request: detail?.origin_request ?? ctx?.row?.origin_request ?? null,
-    publication_mode: pub?.mode ?? null,
-    publication_required: typeof pub?.required === 'boolean' ? pub.required : null,
-    host_review_required: typeof pub?.review_required === 'boolean' ? pub.review_required : null,
-    host_review_status: reviewStatus,
-    host_review_verified: reqFile && detail ? sameEditionVerified : null,
-    recorded_draft_sha256: recordedDocSha,
-    draft_sha256_matches: draftMatches,
+    inventory, receiptPath, delivery, scope: requestScope(ctx), operation, view, designRead,
+    context: {
+      request_file: ctx?.request_file ?? null, subject_id: ctx?.subject_id ?? feature, ambiguous_request: ctx?.reason === 'ambiguous_request', candidates: ctx?.candidates ?? null,
+      design_admitted: designRead?.data?.admitted ?? null, canonical_cu_ids: designRead?.data?.units.map(u => u.id) ?? [], origin_request: ctx?.row?.origin_request ?? null,
+      publication_mode: p?.mode ?? null, review_required: p?.review.required ?? null, review_current: p?.review.current ?? null,
+      conclusions: publicationView(delivery), ...queryNote(ctx), ...relatedNote(ctx),
+    },
+    owner: () => (owner ??= findDraftOwner(projectRoot, { feature, storyPath: paths.storyPath, requestFile: values.get('--request-file') || null })),
+    /** 重核一份选用当时凭的那句话，定位都取自它自己：用户更正过、或暂时核不了，都不写现稿。返回拦下的原因，仍有效时为 null。 */
+    corrected(chosen) {
+      if (!reviewed.has(chosen)) {
+        const got = reviewSelection(projectRoot, feature, chosen, { operation_ref: chosen.origin_ref });
+        reviewed.set(chosen, got.status === 'ok' ? null : { ...(HELD[got.status] ?? HELD.unavailable), detail: got.reason ?? null });
+      }
+      return reviewed.get(chosen);
+    },
+    /** 本轮材料定了没有：选用记录核过、起点就是本次操作、没有还没处理的件，实物也还是选定的那一批。 */
+    selection() {
+      const began = operation(), scope = selectionScope(selection), disk = selectionScope(selection, { root: projectRoot, featureRel: paths.materialRel });
+      if (!began.ref) return { ok: false, reason: 'operation_origin_unavailable', ...view(began) };
+      const settled = selection?.basis && selection.origin_ref === began.ref && !unhandled(inventory, selection).length && scope.sha256 === disk.sha256;
+      const held = settled ? this.corrected(selection) : null;
+      if (!settled || held) {
+        return { ok: false, reason: held?.reason ?? 'source_selection_required', changed: scopeChanges(scope.rows, disk.rows),
+          message: held?.recovery ?? '本轮用哪些材料还没定，先按 confirmation_handoff 确认并导入，再开轮', ...view(began) };
+      }
+      const { basis, origin_ref, question_ref, reply_ref, message_ref } = selection;
+      return { ok: true, selection: { basis, origin_ref, question_ref, reply_ref, ...(message_ref ? { message_ref } : {}), scope_sha256: scope.sha256, scope: scope.rows } };
+    },
+  };
+}
+
+/** 这一轮留给后面的复核：哪些要回工程看，哪些稿件改动没有被原来的独审覆盖。结案后随时可以按编号再取。 */
+function reviewChecks(result, context) {
+  const engineering = (result.opinions ?? []).filter(o => o.kind === 'behavior' && !['retained', 'equivalent'].includes(o.decision?.outcome))
+    .map(o => ({ index: o.index, text: o.text, anchor: o.anchor, targets: o.targets ?? ['AR/story.md'], outcome: o.decision?.outcome ?? 'pending' }));
+  const story = Object.keys(result.ownedAfter ?? {}), others = Object.keys(result.preservedExternal ?? {});
+  return {
+    needs_engineering_recheck: engineering.length > 0, engineering_items: engineering,
+    needs_story_recheck: story.length > 0 && context.review_current !== true, story_items: story, changed_by_others: others,
+    local_closed_not_platform_accepted: true,
+    outcome_category: result.status !== 'closed' ? 'open_pending' : engineering.length ? 'behavior_updated_recheck_required'
+      : !story.length ? 'no_draft_edit_retained' : context.review_required ? 'local_updated_review_required' : 'local_wording_updated',
   };
 }
 
 function handleUpdate(projectRoot, feature, paths, values, flags, ctx = null) {
-  const id = values.get('--update-id');
-  const action = values.get('--action');
-  const receiptPath = values.get('--receipt') || null;
-  const sessionRef = values.get('--session-ref') || null;
-  const renumber = Boolean(flags?.has('--renumber'));
-  const candidatePath = values.get('--candidate') || null;
-  const data = values.has('--data') ? readJsonArg(values.get('--data'), projectRoot) : {};
+  const id = values.get('--update-id'), action = values.get('--action'), host = updateHost(projectRoot, feature, paths, values, ctx);
+  const data = values.has('--data') ? readJsonArg(values.get('--data'), projectRoot) : {}, record = () => updateRecord(paths, id).record;
+  /** 结案的当场记账；写账失败用同一编号 close 只补记录，不重做业务。 */
+  const finish = (result) => {
+    const out = { ...result, host_context: host.context, review_checks: reviewChecks(result, host.context) };
+    if (result.status !== 'closed') return out;
+    try { return { ...out, usage: recordUsage(paths, 'story update', result) }; } catch (error) {
+      return { ...out, usage: { recorded: false, reason: error.message, action: '修复账本后用同一编号 close 只补记录，不重做业务' } };
+    }
+  };
   switch (action) {
-    case 'inputs': return updateInputs(paths, id, values.get('--request'), data);
-    case 'prepare': return updatePrepare(paths, updateRecord(paths, id).record, { receiptPath, sessionRef, renumber, candidatePath });
+    case 'inputs': return updateInputs(paths, id, values.get('--request'), data, host);
+    case 'prepare': return updatePrepare(paths, record(), host, { renumber: flags.has('--renumber') });
+    case 'feedback': return updateFeedback(paths, id, data, host);
+    case 'apply': { const done = updateApply(paths, id, data, host); return done.ok ? finish(done) : done; }
+    case 'close': return finish(updateClose(paths, id, data, host));
+    case 'restore': return updateRestore(paths, id, host);
     case 'status': {
-      if (id) return updatePrepare(paths, updateRecord(paths, id).record, { receiptPath, sessionRef });
-      const hostContext = buildUpdateHostContext(projectRoot, feature, paths, ctx);
-      const inventory = inspectInboxInventory(projectRoot, feature, { featureDir: paths.featureRoot });
-      let adoptedMaterials = null;
-      if (fs.existsSync(paths.materialsPath)) {
-        const storyText = fs.existsSync(paths.storyPath) ? fs.readFileSync(paths.storyPath, 'utf8') : null;
-        try { adoptedMaterials = resolveAdoptedMaterials(projectRoot, feature, { storyText, featureRoot: paths.featureRoot }); } catch { adoptedMaterials = null; }
-      }
-      return updateStatusInventory(paths, { inventory, hostContext, adoptedMaterials, receiptPath, sessionRef });
-    }
-    case 'feedback': return updateFeedback(paths, id, data);
-    case 'apply': {
-      const hostContext = buildUpdateHostContext(projectRoot, feature, paths, ctx);
-      return updateApply(paths, id, {
-        candidatePath: candidatePath || data.author_candidate || null,
-        baseSha: data.base_sha256 || null,
-        hostContext,
-      });
-    }
-    case 'restore': return updateRestore(paths, id);
-    case 'close': {
-      const result = updateClose(paths, id, data);
-      const hostContext = buildUpdateHostContext(projectRoot, feature, paths, ctx);
-      const hasEffectiveBehaviorChange = (result.opinions ?? []).some(o =>
-        o.kind === 'behavior' && (o.decision?.outcome === 'accepted' || o.pending || Boolean(o.conflict && o.decision?.outcome !== 'retained' && o.decision?.outcome !== 'equivalent')));
-      const storyModified = Boolean(result.ownedAfter && Object.hasOwn(result.ownedAfter, 'AR/story.md'));
-      const figuresModified = Object.keys(result.ownedAfter ?? {}).some(k => k !== 'AR/story.md');
-      const reviewChecks = {
-        needs_engineering_recheck: hasEffectiveBehaviorChange,
-        needs_story_recheck: Boolean((storyModified || figuresModified) && hostContext.host_review_verified !== true),
-        local_closed_not_platform_accepted: true,
-        outcome_category: result.status !== 'closed'
-          ? 'open_pending'
-          : hasEffectiveBehaviorChange
-            ? 'behavior_updated_recheck_required'
-            : (!storyModified && !figuresModified)
-              ? 'no_draft_edit_retained'
-              : hostContext.host_review_required === true
-                ? 'local_updated_review_required'
-                : 'local_wording_updated',
-      };
-      if (result.status !== 'closed') return { ...result, host_context: hostContext, review_checks: reviewChecks };
-      try {
-        return { ...result, host_context: hostContext, review_checks: reviewChecks, usage: recordUsage(paths, 'story update', result) };
-      } catch (error) {
-        return {
-          ...result,
-          host_context: hostContext,
-          review_checks: reviewChecks,
-          usage: { recorded: false, reason: error.message, action: '修复账本后用同一编号 close 只补记录，不重做业务' },
-        };
-      }
+      if (id) { const now = updatePrepare(paths, record(), host); return { ...now, review_checks: reviewChecks(now, host.context) }; }
+      const { inventory: _same, ...view } = host.view(host.operation());
+      const storyText = fs.existsSync(paths.storyPath) ? fs.readFileSync(paths.storyPath, 'utf8') : null;
+      const adoptedMaterials = fs.existsSync(paths.materialsPath) ? resolveAdoptedMaterials(projectRoot, feature, { designRead: host.designRead, storyText, featureRoot: paths.materialRoot, storyDir: `${paths.featureRel}/AR` }) : null;
+      return { ...updateStatusInventory(paths, { ...host, adoptedMaterials, settled: view.confirmation_handoff === null }), ...view };
     }
     default: return fail('invalid_update', '请指定本次更新动作');
   }
 }
 
+/**
+ * 稿件检查能读哪些件：原请求这次交付的件，或者 null，表示宿主说清了没有原请求、可以按本单目录读。
+ * 几张请求定不下来、查询不可用、认出了请求却没读到交付，都给空的，一件也不放宽。
+ */
+const requestScope = ctx => ctx.delivery ?? (ctx.ok && !ctx.query && !ctx.request_file ? null : {});
+
 async function run() {
-  const { cmd, positionals, flags, values } = parseArgs(process.argv.slice(2));
+  const { cmd, positionals, flags, values, unknown } = parseArgs(process.argv.slice(2));
   const jsonMode = flags.has('--json');
   const projectRoot = path.resolve(values.get('--project-root') || '.');
   const feature = values.get('--feature') || (cmd === 'init' ? positionals[1] : '');
@@ -454,6 +462,8 @@ async function run() {
   if (!Object.hasOwn(COMMANDS, cmd)) {
     return fail(RETIRED_COMMANDS.has(cmd) ? 'retired_command' : 'unknown_command', `不支持命令 ${cmd}，请按当前原生请求续办`);
   }
+  const strange = unknown.filter(a => !(cmd === 'usage' && FORBIDDEN_USAGE_FLAGS.has(a.split('=', 1)[0])));
+  if (strange.length) return fail('unknown_flag', `不支持参数 ${strange.join('、')}，用法：story-cli ${cmd} ${COMMANDS[cmd]}`);
   if (cmd === 'feedback') {
     const text = values.has('--text') ? values.get('--text') : fs.readFileSync(0, 'utf8');
     return resolveFeedbackHandoff(projectRoot, text);
@@ -491,129 +501,59 @@ async function run() {
     return fail('invalid_feature_id', `无效需求编号：${feature}`);
   }
   if (cmd === 'init') return handleInit(projectRoot, feature, values, jsonMode);
-  if (cmd === 'import') {
-    const explicitRequest = values.get('--request-file') || null;
-    let outputRoot = null;
-    if (explicitRequest) {
-      const impCtx = resolveStoryContext(projectRoot, { feature, requestFile: explicitRequest });
-      if (!impCtx.ok) return fail(impCtx.reason, impCtx.message, explicitRequest, { ...(impCtx.candidates ? { candidates: impCtx.candidates } : {}) });
-      outputRoot = impCtx.output_root;
-    }
-    const paths = resolveProjectPaths(projectRoot, feature, outputRoot ? { outputRoot } : {});
-    if (fs.existsSync(paths.legacyFlowPath)) {
-      return fail('legacy_2x_flow_unsupported', `${paths.legacyFlowRel} 属于旧运行，请在原版本收口或另行取件`, paths.legacyFlowRel);
-    }
-    return handleImport(projectRoot, feature, paths, flags, values, jsonMode);
-  }
-
-  const explicitRequest = values.get('--request-file') || null;
-  const isPublishArchive = cmd === 'publish' && flags.has('--archive');
-  const ctx = resolveStoryContext(projectRoot, {
-    feature,
-    locator: isPublishArchive && explicitRequest ? feature : null,
-    requestFile: explicitRequest,
-    requireExternalLocator: Boolean(isPublishArchive && explicitRequest),
-  });
+  const requestFile = values.get('--request-file') || null, storyPath = path.join(resolveProjectPaths(projectRoot, feature).storyPath);
+  const isArchive = cmd === 'publish' && flags.has('--archive');
+  // 只整理材料、没给原请求时不查宿主
+  const ctx = cmd === 'import' && !requestFile ? { ok: true, output_root: null }
+    : resolveStoryContext(projectRoot, { feature, requestFile, storyPath, publishing: cmd === 'publish' });
   if (!ctx.ok) {
-    if (cmd === 'status' && !explicitRequest && ctx.reason === 'ambiguous_request') {
-      const defPaths = resolveProjectPaths(projectRoot, feature);
-      return handleStatus(projectRoot, feature, defPaths, values, ctx);
-    }
-    if (cmd === 'update' && values.get('--action') === 'status' && !values.get('--update-id') && !explicitRequest && ctx.reason === 'ambiguous_request') {
-      const defPaths = resolveProjectPaths(projectRoot, feature);
-      return handleUpdate(projectRoot, feature, defPaths, values, flags, ctx);
-    }
-    if (cmd === 'publish' && flags.has('--status') && !explicitRequest && ctx.reason === 'ambiguous_request') {
-      const defPaths = resolveProjectPaths(projectRoot, feature);
-      return await publicationStatus(defPaths, values);
-    }
-    return fail(ctx.reason, ctx.message, explicitRequest ?? '', {
-      ...(ctx.candidates ? { candidates: ctx.candidates } : {}),
-    });
+    // 核原操作和恢复按归档号找，不靠原请求
+    const readable = !requestFile && ctx.reason === 'ambiguous_request' && (['status', 'update'].includes(cmd) || (cmd === 'publish' && (!isArchive || values.has('--archive-id'))));
+    if (!readable) return fail(ctx.reason, ctx.message, requestFile ?? '', { ...(ctx.candidates ? { candidates: ctx.candidates } : {}) });
   }
-  const paths = resolveProjectPaths(projectRoot, feature, { outputRoot: ctx.output_root });
+  const paths = resolveProjectPaths(projectRoot, feature, ctx.output_root ? { outputRoot: ctx.output_root } : {});
   if (fs.existsSync(paths.legacyFlowPath)) {
     return fail('legacy_2x_flow_unsupported', `${paths.legacyFlowRel} 属于旧运行，请在原版本收口或另行取件`, paths.legacyFlowRel);
   }
+  if (cmd === 'import') return handleImport(projectRoot, feature, paths, flags, values, jsonMode);
   if (cmd === 'status') return handleStatus(projectRoot, feature, paths, values, ctx);
   if (cmd === 'check') {
-    const res = checkFile(paths, values.has('--acceptance') ? readJsonArg(values.get('--acceptance'), projectRoot) : [], structureSource);
-    const reqFile = ctx.row?.request_file ?? ctx.detail?.request_file ?? null;
-    const detail = ctx.detail ?? null;
-    const diskStorySha = fs.existsSync(paths.storyPath) ? sha256Hex(fs.readFileSync(paths.storyPath)) : null;
-    const pub = detail?.publication ?? null;
-    const comp = detail?.completion ?? null;
-    const pubDoc = detail?.publication_doc ?? null;
-    const recordedDraft = pubDoc?.draft ?? null;
-    const recordedDocSha = recordedDraft?.document?.sha256 ?? null;
-    const recordedDocPath = recordedDraft?.document?.path ?? null;
-    const draftShaMatches = recordedDocSha && diskStorySha ? (diskStorySha === recordedDocSha) : null;
-    const reviewVerdictStatus = pubDoc?.review?.verdict?.status ?? null;
-    const sameEditionVerified = Boolean(
-      pub?.review_required === true
-      && comp?.complete === true
-      && draftShaMatches === true
-      && reviewVerdictStatus === 'ready',
-    );
-    const hostAccepted = typeof comp?.complete === 'boolean'
-      ? Boolean(comp.complete && (draftShaMatches !== false) && (pub?.review_required !== true || sameEditionVerified))
-      : null;
-    const unverifiedScope = ['本地结构检查不替代独立业务语义与视觉实看'];
-    if (!reqFile || !detail) {
-      unverifiedScope.push('未关联受管原请求：未核宿主成文决定、独立审读与正式接收');
-    } else {
-      if (detail.origin_gap) unverifiedScope.push(`原请求存在来源缺口：${detail.origin_gap}`);
-      if (!recordedDocPath) {
-        unverifiedScope.push('已找到原请求但尚未形成宿主已签发草稿（请求存在不等于正式签发）');
-      } else if (draftShaMatches === false) {
-        unverifiedScope.push('当前磁盘正文摘要与宿主已记录草稿不一致（正文已换版，既有审读与接收不再适用）');
-      }
-      if (pub?.review_required === true && !sameEditionVerified) {
-        unverifiedScope.push(reviewVerdictStatus
-          ? `本单要求独立审读，当前同版审读未通过（记录结论：${reviewVerdictStatus}）`
-          : '本单要求独立审读，尚未取得同版独立通过判词');
-      }
-    }
-    const context = {
-      check_scope: 'local_structure_only',
-      request_file: reqFile,
-      request_present: Boolean(reqFile),
-      request_signed: Boolean(reqFile && recordedDocPath),
-      subject_id: ctx.row?.subject_id ?? ctx.subject_id ?? feature,
-      publication_mode: pub?.mode ?? null,
-      publication_required: typeof pub?.required === 'boolean' ? pub.required : null,
-      publication_issued: Boolean(recordedDocPath),
-      story_sha256: diskStorySha,
-      recorded_draft_sha256: recordedDocSha,
-      draft_sha256_matches: draftShaMatches,
-      host_review_required: typeof pub?.review_required === 'boolean' ? pub.review_required : null,
-      host_review_status: reviewVerdictStatus,
-      host_review_verified: reqFile && detail ? sameEditionVerified : null,
-      host_accepted: reqFile && detail ? hostAccepted : null,
-      host_receipt: comp?.result?.receipt ?? null,
-      unverified_scope: unverifiedScope,
+    const { drifts, ...res } = checkFile(paths, values.has('--acceptance') ? readJsonArg(values.get('--acceptance'), projectRoot) : [], requestScope(ctx));
+    const drift = syncCommands(feature, values, drifts);
+    if (drift.length) res.figure_drift = drift;
+    return {
+      ...res, check_scope: 'local_structure_only', request_file: ctx.request_file, subject_id: ctx.subject_id,
+      story_sha256: sha256Hex(fs.readFileSync(paths.storyPath)), conclusions: publicationView(ctx.delivery), ...queryNote(ctx), ...relatedNote(ctx),
+      unverified_scope: ['本地结构检查不替代独立业务语义与视觉实看', ...(ctx.query ? ['请求归属未核'] : ctx.request_file ? [] : ['没有原请求管着这份稿：未核成文决定、独立审读与正式接收'])],
     };
-    return { ...res, ...context };
   }
   if (cmd === 'view') {
     if (flags.has('--id') || values.get('--id') === '') return fail('invalid_figure_id', '缺图号，请先查 view --mode status');
-    const mode = values.get('--mode') ?? 'status';
-    const storyRel = values.get('--candidate') || 'AR/story.md';
+    const mode = values.get('--mode') ?? 'status', given = values.get('--candidate') || null, candidate = given && candidateTarget(paths, given);
+    if (given && !candidate) return fail('invalid_candidate', `--candidate 只认已经开过的那一轮的候选正文（AR/story-src/updates/<编号>/candidates/story.md），看现稿时不带它`, given);
+    if (!candidate) {
+      if (ctx.query) return fail('owner_unverified', `原请求查不清（${ctx.query.reason}），没有读图，也没有改显示方式`, '', queryNote(ctx));
+      // 除了只看，都会写现稿：和 update 用同一个归属判断
+      const owner = mode === 'status' ? null : findDraftOwner(projectRoot, { feature, storyPath: paths.storyPath, requestFile });
+      if (owner && owner.result !== 'free') return { ok: false, status: 'not_changed', ...(owner.result === 'request' ? handBack(owner) : notVerified(owner)) };
+    }
+    const storyRel = candidate?.rel ?? 'AR/story.md', storyFile = path.join(paths.featureRoot, storyRel);
+    const read = figureReader(paths.featureRoot, storyRel, limited(paths, { scope: requestScope(ctx) }, candidate?.targets));
     const result = mode === 'status'
-      ? readingWork(paths.featureRoot, undefined, { storyRel })
-      : switchView(paths.featureRoot, mode, {
+      ? readingWork(paths.featureRoot, storyRel, read)
+      : switchView(paths.featureRoot, storyRel, read, mode, {
           id: values.get('--id'),
           recoverFromMirror: flags.has('--recover-mirror'),
           syncFrom: values.get('--sync') || null,
           expectedStorySha: values.get('--expected-story-sha') || null,
           expectedMirrorSha: values.get('--expected-mirror-sha') || null,
-          storyRel,
         });
-    return { feature_dir: paths.featureRel, ...result };
+    const drift = syncCommands(feature, values, fs.existsSync(storyFile) ? figureDrift(fs.readFileSync(storyFile, 'utf8'), read) : [], candidate?.rel);
+    return { feature_dir: paths.featureRel, ...result, ...(drift.length ? { figure_drift: drift } : {}) };
   }
   if (cmd === 'update') return handleUpdate(projectRoot, feature, paths, values, flags, ctx);
-  if (flags.has('--status')) return await publicationStatus(paths, values);
-  return publish(paths, flags, values);
+  if (flags.has('--status')) return await publicationStatus(paths, values, flags, ctx);
+  return publish(paths, flags, values, ctx);
 }
 
 try {
@@ -624,6 +564,6 @@ try {
     if (result.ok === false || result.problems?.length) process.exitCode = 1;
   }
 } catch (error) {
-  console.log(JSON.stringify(fail('operation_failed', error.message)));
+  console.log(JSON.stringify(fail('operation_failed', error.message, '', error.reason ? { reason: error.reason } : {})));
   process.exitCode = 1;
 }

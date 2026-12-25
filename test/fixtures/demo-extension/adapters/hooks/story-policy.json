@@ -1,0 +1,7 @@
+{
+  "title": "Story 成文要求（模拟企业）",
+  "system_ticket_required": true,
+  "required_scales": ["medium", "complex"],
+  "exempt_scales": ["trivial", "small"],
+  "review_required_when_published": true
+}

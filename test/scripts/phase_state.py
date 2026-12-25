@@ -1,4 +1,4 @@
-"""一次运行走到哪了 —— 从 Maison 3.1 原生终点观测只读推出，脱离旧 `AR/story-src/state.json`。
+"""一次运行走到哪了 —— 从宿主公开读口的终点观测只读推出，脱离旧 `AR/story-src/state.json`。
 
 进度依次为：`intake` → `source_acquired` → `blueprint` → `design_handoff` → `construction` → `completed`。
 全部只读自 `state["closure"]`（`end_target.observe` 的结果）与原生目录存在性，零写盘。
@@ -83,11 +83,6 @@ def _has_official_story_receipt(closure: dict[str, Any] | None) -> bool:
             return True
         if pub.get("status") in ("local", "archived") and pub.get("review_required") is not True:
             return True
-    dp = closure.get("delivery_projection")
-    if isinstance(dp, dict) and isinstance(dp.get("publication"), dict):
-        dp_pub = dp["publication"]
-        if dp_pub.get("status") in ("local", "archived") and dp_pub.get("complete", True) is not False:
-            return True
     return False
 
 
@@ -98,25 +93,10 @@ def _stage(workspace: Path, feature: str, closure: dict) -> str:
     if closure.get("engineering_completed") is True:
         return "completed"
     dp = closure.get("delivery_projection") or {}
-    stage = dp.get("stage")
-    if stage in ("construction", "scope") or dp.get("kind") == "goal_run":
+    # 没有原请求的运行就是普通工程运行；有原请求的，要宿主说在施工，或已有采信的工程工作
+    if (dp and not dp.get("request_file")) or dp.get("next_action") == "construction" \
+            or any(u.get("activities") for u in closure.get("units") or []):
         return "construction"
-    if stage == "decompose":
-        return "design_handoff"
-    if stage in ("discovery", "blueprint", "design"):
-        return "blueprint"
-
-    units = closure.get("units") or []
-    if units:
-        if any(u.get("design") != "constructable" for u in units):
-            return "design_handoff"
-        has_work = any(
-            (u.get("scope") or {}).get("status") == "frozen"
-            or bool(u.get("work_unit_evidence"))
-            or bool(u.get("phases"))
-            for u in units
-        )
-        return "construction" if has_work else "design_handoff"
 
     bp = closure.get("blueprint") if isinstance(closure.get("blueprint"), dict) else {}
     if bp.get("admitted"):
@@ -137,7 +117,7 @@ def derive_phase_state(
     *,
     observed_at: str | None = None,
 ) -> dict[str, Any]:
-    """`current_phase` 是当前 3.1 观测进度，`highest_phase_reached` 是到达过的最远进度（只读，不读旧 state.json）。"""
+    """`current_phase` 是当前观测进度，`highest_phase_reached` 是到达过的最远进度（只读，不读旧 state.json）。"""
     observed = observed_at or time.strftime("%Y-%m-%d %H:%M:%S")
     current = _stage(workspace, feature, state.get("closure") or {})
     previous = str(state.get("current_phase") or "")
@@ -148,7 +128,7 @@ def derive_phase_state(
     result: dict[str, Any] = {
         "current_phase": current,
         "highest_phase_reached": highest,
-        "phase_source": "native_3_1_observation",
+        "phase_source": "native_observation",
         "phase_observed_at": state.get("phase_observed_at") if previous == current and state.get("phase_observed_at") else observed,
         "last_phase": current,
     }

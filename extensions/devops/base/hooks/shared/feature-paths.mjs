@@ -5,9 +5,9 @@
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { featureIdentity } from './framework-access.mjs';
+import { readFeature } from './framework-access.mjs';
 import {
-  CU_PREFIX, isSystemRequirement, isValidFeatureId, readConfig, relDisplay, resolveAuthorizedPath,
+  CU_PREFIX, enterpriseUnavailable, isValidFeatureId, readConfig, relDisplay, resolveAuthorizedPath, sourceOf, ticketOfDir,
 } from './paths.mjs';
 
 /**
@@ -21,55 +21,40 @@ export function featureRoot(projectRoot, feature) {
     const dir = typeof rel === 'string' && rel.trim() ? rel.trim() : 'doc/features';
     return path.join(projectRoot, ...dir.split(/[\\/]/).filter(Boolean), String(feature));
   }
-  const ident = featureIdentity(projectRoot, feature);
-  if (ident.status !== 'ok' || !ident.dir) {
-    const why = ident.issues?.map(i => i.message).join('；');
-    throw new Error(`Feature ${feature} 的原生身份认不出${why ? `（${why}）` : ''}`);
-  }
-  return ident.dir;
-}
-
-/**
- * 解析本次实际业务根与读写边界：将实际业务根（受管 `output_root` / `material_dir` 或独立 Feature 目录）与原单号分开。
- * 直接微型单可落在请求报告下，不强拼 Feature 目录；所有结果均经 `resolveAuthorizedPath` 校验防逃逸。
- */
-export function resolveBusinessRoot(projectRoot, { feature = null, outputRoot = null, materialDir = null, allowedRoots = null } = {}) {
-  const root = path.resolve(projectRoot || '.');
-  const bounds = allowedRoots?.length ? allowedRoots : [root];
-  if (materialDir) {
-    const abs = resolveAuthorizedPath(root, bounds, materialDir);
-    return { root, kind: 'material_dir', feature: feature || null, businessRoot: abs, businessRel: relDisplay(root, abs) };
-  }
-  if (outputRoot) {
-    const abs = resolveAuthorizedPath(root, bounds, outputRoot);
-    return { root, kind: 'output_root', feature: feature || null, businessRoot: abs, businessRel: relDisplay(root, abs) };
-  }
-  if (!isValidFeatureId(feature)) {
-    throw new Error(`无效需求编号「${feature ?? ''}」：请提供合法单号或显式 outputRoot / materialDir`);
-  }
-  const abs = resolveAuthorizedPath(root, bounds, featureRoot(root, feature));
-  return { root, kind: 'feature', feature, businessRoot: abs, businessRel: relDisplay(root, abs) };
+  const { status, data, reason } = readFeature(projectRoot, feature);
+  if (status !== 'ok' || !data?.dir) throw new Error(`施工单元 ${feature} 的正式绑定认不出（${reason ?? '宿主没有给出目录'}）`);
+  return path.join(projectRoot, ...data.dir.split('/'));
 }
 
 /**
  * 解析 `story-cli init` 的来源与批次目标：区分可续办单号、显式 `--source-dir` 与仅目录取件（支持含空格目录）。
+ * 目录恰好是某张单的单目录或收件箱时按那张单办，只是不联网。
  * 目录名不能直接作单号且未提供 `--out` 时，在写前报错并给出可用 `--source-dir` 命令，不伪造虚假可续办单号。
  */
 export function resolveInitTarget(projectRoot, { locator = '', sourceDir = null, outDir = null } = {}) {
   const root = path.resolve(projectRoot || '.');
-  const rawLocator = String(locator ?? '').trim();
+  const rawLocator = String(locator ?? '').trim().replace(/^local:/i, '');
   const rawSourceDir = sourceDir ? String(sourceDir).trim() : null;
   const rawOutDir = outDir ? String(outDir).trim() : null;
   if (!rawLocator && !rawSourceDir) {
     throw new Error('请指定需求编号或现有本地材料目录');
   }
   const looksLikePath = Boolean(rawLocator && (/[\\/]/.test(rawLocator) || /\s/.test(rawLocator)));
-  const existingLocal = Boolean(rawLocator && !isSystemRequirement(rawLocator) && fs.existsSync(path.resolve(root, rawLocator)));
+  let existingLocal = false;
+  if (rawLocator && !rawSourceDir && !looksLikePath && fs.existsSync(path.resolve(root, rawLocator))) {
+    const origin = sourceOf(root, rawLocator);
+    if (origin.kind === 'unknown') throw new Error(`「${rawLocator}」既是现有目录又可能是单号：${enterpriseUnavailable(origin.reason)}`);
+    existingLocal = origin.kind === 'local';
+  }
   const effectiveSourceDir = rawSourceDir || ((looksLikePath || existingLocal) ? rawLocator : null);
-  const directoryOnly = Boolean(effectiveSourceDir && !rawSourceDir);
+  const resolvedSourceAbs = effectiveSourceDir ? resolveAuthorizedPath(root, [root], effectiveSourceDir) : null;
+  const ticket = resolvedSourceAbs ? ticketOfDir(root, resolvedSourceAbs) : null;
+  const alias = ticket && (!rawSourceDir || !rawLocator || rawLocator === ticket) ? ticket : null;
+  const directoryOnly = Boolean(effectiveSourceDir && !rawSourceDir && !alias);
 
   let feature = null;
-  if (!directoryOnly) {
+  if (alias) feature = alias;
+  else if (!directoryOnly) {
     if (!isValidFeatureId(rawLocator)) {
       throw new Error(`无效需求编号「${rawLocator}」：请使用字母数字开头的单号（可含 _ . -），如：story-cli init <单号> --source-dir "${effectiveSourceDir || rawLocator}"`);
     }
@@ -80,7 +65,6 @@ export function resolveInitTarget(projectRoot, { locator = '', sourceDir = null,
     );
   }
 
-  const resolvedSourceAbs = effectiveSourceDir ? resolveAuthorizedPath(root, [root], effectiveSourceDir) : null;
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
   let destAbs;
   if (rawOutDir) {
@@ -91,47 +75,28 @@ export function resolveInitTarget(projectRoot, { locator = '', sourceDir = null,
   }
   return {
     root,
-    locator: rawLocator || effectiveSourceDir,
+    locator: alias ?? (rawLocator || effectiveSourceDir),
     feature,
     resumableFeature: feature,
     directoryOnly,
     kind: resolvedSourceAbs ? 'local' : 'auto',
-    sourceDir: resolvedSourceAbs,
+    sourceDir: alias ? null : resolvedSourceAbs,
     destDir: destAbs,
   };
 }
 
-/** 按目标工程 `framework.config.json` 解析需求/Story 常用路径集合（不含写副作用）。 */
+/**
+ * 一张单要用的路径，材料和稿件分开找。原件、取件留底、选用记录和正式设计始终在这张单自己的目录，取材动作也从那里读。
+ * 稿件、图源、更新和归档记录跟着 `outputRoot`，没给就在同一个目录。稿件换了交付位置，材料仍在原处。
+ */
 export function resolveProjectPaths(projectRoot, feature, { outputRoot = null } = {}) {
-  const root = path.resolve(projectRoot || '.');
-  let featuresDir = 'doc/features', extensionDir = 'doc/extensions', configError = null;
-  const cfgPath = path.join(root, 'framework.config.json');
-  if (fs.existsSync(cfgPath)) {
-    try {
-      const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
-      const clean = s => s.trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
-      if (typeof cfg?.paths?.features_dir === 'string' && cfg.paths.features_dir.trim()) featuresDir = clean(cfg.paths.features_dir);
-      if (typeof cfg?.paths?.extension_dir === 'string' && cfg.paths.extension_dir.trim()) extensionDir = clean(cfg.paths.extension_dir);
-    } catch (e) {
-      configError = String(e?.message ?? e);
-    }
-  }
-  const featDir = outputRoot
-    ? resolveAuthorizedPath(root, [root], outputRoot)
-    : featureRoot(root, feature);
-  const fRel = relDisplay(root, featDir);
-  const srcDir = path.join(featDir, 'AR', 'story-src');
+  const root = path.resolve(projectRoot || '.'), materialRoot = featureRoot(root, feature);
+  const home = outputRoot ? resolveAuthorizedPath(root, [root], outputRoot) : materialRoot, rel = relDisplay(root, home), srcDir = path.join(home, 'AR', 'story-src');
   return {
-    root, feature, source: isSystemRequirement(feature) ? 'system' : 'local', featuresDir, extensionDir,
-    cliCommand: `node ${extensionDir}/devops/base/skills/story/scripts/core/story-cli.mjs`,
-    configError, featureRel: fRel, featureRoot: featDir, outputRoot: featDir, srcDir,
-    inboxDir: path.join(featDir, 'inbox'), inboxReadmePath: path.join(featDir, 'inbox', 'README.md'),
-    legacyFlowPath: path.join(srcDir, 'story-flow.json'), legacyFlowRel: `${fRel}/AR/story-src/story-flow.json`,
-    materialsPath: path.join(srcDir, 'materials.json'), materialsRel: `${fRel}/AR/story-src/materials.json`,
-    fetchedPath: path.join(srcDir, 'fetched.json'), fetchedRel: `${fRel}/AR/story-src/fetched.json`,
-    materializationPath: path.join(featDir, 'blueprint', 'requirement-source-materialization.json'),
-    blueprintPath: path.join(featDir, 'blueprint', 'component-blueprint.yaml'),
-    reviewProjectionPath: path.join(featDir, 'blueprint', 'component-blueprint.review.md'),
-    storyPath: path.join(featDir, 'AR', 'story.md'), publishPath: path.join(srcDir, 'publish.json'),
+    root, feature,
+    materialRoot, materialRel: relDisplay(root, materialRoot), materialsPath: path.join(materialRoot, 'AR', 'story-src', 'materials.json'),
+    blueprintPath: path.join(materialRoot, 'blueprint', 'component-blueprint.yaml'),
+    featureRoot: home, featureRel: rel, srcDir, storyPath: path.join(home, 'AR', 'story.md'),
+    legacyFlowPath: path.join(srcDir, 'story-flow.json'), legacyFlowRel: `${rel}/AR/story-src/story-flow.json`,
   };
 }

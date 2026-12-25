@@ -374,7 +374,7 @@ nodes:
     stage: S1
     capability: 需求来源｜Story 来源判定 → 系统 adapter 与 CLI
     guard: A1：需求目录里留着真实的本地单登记（`AR/detail.json`）仍是本地需求，显式 AR 编号照常走真实需求系统。
-    entry: story-cli.mjs next/status（core 命令入口）、adapters/scripts/story.js fetch/archive/restore（对接层命令入口）、token.js；上游是真实需求系统目录与真实 Case 的本地单登记
+    entry: story-cli.mjs next/status（core 命令入口）、adapters/scripts/story.js fetch（对接层命令入口）、token.js；上游是真实需求系统目录与真实 Case 的本地单登记
     upstream: ''
     consequence: 需求目录里留着真实 Case 的本地单登记时，core 的 status/next 仍判本地并只建本地骨架，对接层在访问系统前拒绝且系统逐字节未动，显式 AR 编号则真实取回原件并写回执与 fetched.json；后果在 state.json、取材批次与需求系统快照上
     legal_variant: 未记录
@@ -383,44 +383,6 @@ nodes:
     parallel_risk: 无
     note: 保留
     scenario: S1-4
-  test_requirement_system.py::TestArchive::test_local_change_missing_delivery_set_and_local_ticket_stop_without_writing:
-    group: F
-    clauses:
-    - F1
-    - F3
-    - F2
-    - F4
-    stage: S11
-    capability: 系统归档｜adapters/scripts → 系统票据、Story 材料和交付收件
-    guard: F1/F3：缺交付清单、本地稿改动、声明附件缺盘与纯本地单各自点名拒绝，全部早于远端写；原样时照常写入。
-    entry: story.js archive（适配脚本正式入口）；story-cli publish --archive --prepare；decide
-    upstream: published_system 真实建场（真实取材/导入/范围确认/蓝图准入/成文/审查/登记）；publish.json 由真实 --prepare 写；反例=缺 publish.json、准备后改 story.md、清单附件缺盘、本地单
-    consequence: 同一已登记工程上，缺 `publish.json`、准备后改 story.md、清单附件缺盘、本地单四种请求都在远端树逐字节不变下被拒，原样时同一请求照常写入并读回
-    legal_variant: 未记录
-    status: 有效
-    timing: 中（一次完整建场加约 9 次归档/取材子进程）
-    parallel_risk: 无
-    note: 保留；无需删片段
-    scenario: S11-1
-  test_requirement_system.py::TestArchive::test_the_delivery_is_written_and_read_back:
-    group: F
-    clauses:
-    - B1
-    - F2
-    - F3
-    - F4
-    stage: S11
-    capability: 系统归档｜adapters/scripts → 系统票据、Story 材料和交付收件
-    guard: F2/B1：普通发布完成即按同一交付包读回 Story、原件与附件摘要，附件从远端稿旁实际打开；移走被引用附件不得报已核。
-    entry: story-cli publish --archive --prepare / --archive；decide；story.js fetch
-    upstream: published_system 真实建场；交付清单由真实 --prepare 写；反例=移走远端附件
-    consequence: 经真实前台走完取材→导入→范围确认→蓝图准入→成文→独立审查→登记，再 `publish --archive --prepare` 授权与 `--archive` 写入，后果在需求系统替身目录的正文与附件字节、`publish.json` 读回摘要和 `.backups` 备份上；移走远端附件后同一请求退出码 1 且不报已核
-    legal_variant: 未记录
-    status: 有效
-    timing: 中（一次完整建场约 15 次 story-cli，加 5 次归档/取材子进程）
-    parallel_risk: 无
-    note: 保留；无需删片段
-    scenario: S11-1
   test_requirement_system.py::TestFetch::test_pulls_three_documents_into_one_batch:
     group: A
     clauses:
@@ -456,61 +418,6 @@ nodes:
     parallel_risk: 无
     note: 保留；无需删片段
     scenario: S1-1
-  test_requirement_system.py::TestPublishIdentityAndReceiptRecovery::test_seven_states_identity_protection_and_recovery:
-    group: F
-    clauses:
-    - A3
-    - F2
-    - F4
-    - F3
-    stage: S11
-    capability: 系统归档｜adapters/scripts → 系统票据、Story 材料和交付收件
-    guard: A3/F2/F4：同一张外部票走初拉、部分写与重观察、有效发布、无法验证的痕迹与恢复后的身份还原。
-    entry: story.js fetch；story-cli publish --archive/--archive --prepare/--restore；decide
-    upstream: published_system 真实建场；反例=把系统 attachments 换成文件（部分写）、删发布副本、写坏 publish.json
-    consequence: 同一张票走初拉→附件写失败的部分写→重观察（身份保留、失败件仍 absent）→续传只补附件→删发布副本或写坏台账时取材被拒且目录树不变→restore 后再取材恢复为上游原件
-    legal_variant: 未记录
-    status: 有效
-    timing: 中（一次完整建场加约 12 次取材/归档/恢复子进程）
-    parallel_risk: 无
-    note: 保留；无需删片段
-    scenario: S11-3
-  test_requirement_system.py::TestRestore::test_restore_guards_missing_prep_remote_change_and_already_at_target:
-    group: F
-    clauses:
-    - F4
-    - F2
-    - F3
-    stage: S11
-    capability: 系统归档｜adapters/scripts → 系统票据、Story 材料和交付收件
-    guard: F4：缺恢复准备与外部并发改动都拒写；目标已在时保持字节并给正常回执。
-    entry: story-cli publish --archive、--restore --prepare、--restore；story.js restore/fetch
-    upstream: published_system 真实建场 + 真实归档；反例=缺恢复准备、准备后远端被外部改、重新观察后冲突提问、远端已是目标
-    consequence: 同一归档现场上，缺恢复准备、准备后远端被外部改、重新观察后冲突提问三种请求都不写远端；远端已是目标时只读验（mtime 不变）并给正常回执
-    legal_variant: 未记录
-    status: 有效
-    timing: 中（一次完整建场加约 12 次归档/取材/恢复子进程）
-    parallel_risk: 无
-    note: 保留；无需删片段
-    scenario: S11-2
-  test_requirement_system.py::TestRestore::test_restore_returns_the_previous_body_and_leaves_the_attachments:
-    group: F
-    clauses:
-    - F4
-    - F2
-    - F3
-    stage: S11
-    capability: 系统归档｜adapters/scripts → 系统票据、Story 材料和交付收件
-    guard: F4：真还原读回旧正文，保留当前本地稿与远端附件；真实主体写失败先留错误行、不报已还原，再恢复。
-    entry: story-cli publish --archive、--restore --prepare、--restore；story.js fetch
-    upstream: published_system 真实建场 + 真实归档；反例=远端正文设只读
-    consequence: 归档后经 `publish --restore --prepare` 与 `--restore`，远端正文被换成覆盖前备份并读回、本地稿与远端附件不动；把远端正文设只读时退出码 1、清单留 error 行且发布副本仍在，恢复权限后重观察再还原成功
-    legal_variant: 未记录
-    status: 有效
-    timing: 中（一次完整建场加约 9 次归档/取材/恢复子进程）
-    parallel_risk: 无
-    note: 保留；无需删片段
-    scenario: S11-2
   ? test_run_measurement.py::GateConclusionsAreCountedByKind::test_gate_conclusions_are_counted_by_kind_and_unknown_when_truncated
   : group: G
     clauses:
@@ -1139,22 +1046,6 @@ nodes:
     parallel_risk: 无
     note: 2.0.10 离线行为，语义和实跑另核
     scenario: X3-1
-  test_neutral_knowledge.py::ActiveKnowledge::test_current_sources_and_disabled:
-    group: D
-    clauses:
-    - D1
-    stage: S2
-    capability: 知识按启用清单完整发现
-    guard: 清单误筛和副作用
-    entry: knowledge-task
-    upstream: 固定版 Maison 与隔离消费仓
-    consequence: 全部有效知识到达
-    legal_variant: 禁用缺件不误拦
-    status: 有效
-    timing: 中
-    parallel_risk: 无
-    note: 2.0.10 离线行为，语义和实跑另核
-    scenario: S2-5
   test_s03_story_and_svg.py::StoryDraft::test_readonly_structure_and_local_observer:
     group: B
     clauses:
@@ -1202,24 +1093,6 @@ nodes:
     upstream: 候选版 Maison 与隔离目录需求系统
     consequence: 仅传获准发布图与正文，写前备份，生成组合摘要回执，重入零新增写
     legal_variant: 缺 policy、多余附件与 version_conflict 均写前拦截
-    status: 有效
-    timing: 中
-    parallel_risk: 无
-    note: 2.0.10 S13 离线回归
-    scenario: S13-1
-  test_s04_review_and_publish.py::NativePublication::test_s13_standalone_archive_succeeds_for_reviewed_local_draft_and_rejects_unreviewed:
-    group: F
-    clauses:
-    - F1
-    - F2
-    - F3
-    stage: S13
-    capability: 独立归档已审本地稿
-    guard: 未审本地稿、审后改稿或同名换图绕过审查，或独立归档误重派作者
-    entry: story-cli publish --archive 经原生只读审查核对与 archiveOne
-    upstream: 候选版 Maison 与隔离目录需求系统
-    consequence: 已审本地稿直接备份上传读回且零新增作者/审读调用，未审/改稿/换图全部拒发
-    legal_variant: 同版幂等重跑复用已有结果，request.json 与 publication.json 零改动
     status: 有效
     timing: 中
     parallel_risk: 无
@@ -1311,89 +1184,6 @@ nodes:
     parallel_risk: 无
     note: 2.0.10 离线行为，语义和实跑另核
     scenario: S7-2
-  test_s04_review_and_publish.py::ChannelBoundary::test_archive_restore_original_while_local_moves_on:
-    group: F
-    clauses:
-    - F2
-    - F4
-    stage: S11
-    capability: 恢复与冲突
-    guard: 恢复误传当前稿
-    entry: 目录系统 archiveOne 与独立 restore
-    upstream: 固定版 Maison 与隔离消费仓
-    consequence: 远端回到旧稿且本地后改保留
-    legal_variant: 无备份明确拒绝
-    status: 有效
-    timing: 中
-    parallel_risk: 无
-    note: 2.0.10 离线行为，语义和实跑另核
-    scenario: S11-2
-  test_s04_review_and_publish.py::ChannelBoundary::test_backup_failure_identical_and_absent:
-    group: F
-    clauses:
-    - F2
-    - F3
-    stage: S11
-    capability: 归档写入与读回
-    guard: 覆盖前备份失败
-    entry: 目录系统 archiveOne
-    upstream: 固定版 Maison 与隔离消费仓
-    consequence: 备份失败远端不变
-    legal_variant: 首次与同文免备份
-    status: 有效
-    timing: 中
-    parallel_risk: 无
-    note: 2.0.10 离线行为，语义和实跑另核
-    scenario: S11-1
-  test_s04_review_and_publish.py::ChannelBoundary::test_feedback_transfers_original_message:
-    group: F
-    clauses:
-    - F5
-    stage: S11
-    capability: 归档写入与读回
-    guard: 错报外发或丢原话
-    entry: feedback 与隔离接收端
-    upstream: 固定版 Maison 与隔离消费仓
-    consequence: 无服务、失败、模拟、接收回执可辨
-    legal_variant: 保留空白、多行和引号
-    status: 有效
-    timing: 中
-    parallel_risk: 无
-    note: 2.0.10 离线行为，语义和实跑另核
-    scenario: S11-1
-  test_s04_review_and_publish.py::ChannelBoundary::test_reentry_and_conflict_cancellation:
-    group: F
-    clauses:
-    - F3
-    - F4
-    stage: S11
-    capability: 发布身份保护
-    guard: 断联重复传或覆盖第三方
-    entry: 真实渠道写后丢回执与再次核对
-    upstream: 固定版 Maison 与隔离消费仓
-    consequence: 旧结果补回、冲突取消按目标版本保持
-    legal_variant: 版本再变重新判断
-    status: 有效
-    timing: 中
-    parallel_risk: 无
-    note: 2.0.10 离线行为，语义和实跑另核
-    scenario: S11-3
-  test_s06_update_and_usage.py::Update::test_edition_inputs_and_request_boundaries:
-    group: B
-    clauses:
-    - B7
-    stage: S7
-    capability: 成文与视图
-    guard: 同名换图、漏调或升档
-    entry: describeEdition 与 decideStory
-    upstream: 固定版 Maison 与隔离消费仓
-    consequence: 按实际身份算版次与本地稿决定
-    legal_variant: 仅单测，未签原生接入
-    status: 有效
-    timing: 中
-    parallel_risk: 无
-    note: 2.0.10 离线行为，语义和实跑另核
-    scenario: S7-1
   test_s06_update_and_usage.py::Update::test_material_opinion_and_decision:
     group: E
     clauses:
@@ -1414,23 +1204,6 @@ nodes:
     parallel_risk: 无
     note: 2.0.10 离线行为，语义和实跑另核
     scenario: S10-1
-  test_s06_update_and_usage.py::Update::test_reader_task_is_bound_to_real_images_and_basis:
-    group: B
-    clauses:
-    - B8
-    - B3
-    stage: S8
-    capability: 独立读者任务备料
-    guard: 缺图、缺章边界、全篇判据丢失或沿用旧版
-    entry: buildReaderReviewTask
-    upstream: 固定版 Maison 与隔离消费仓
-    consequence: 改变单条全篇判断、章边界或图依赖，实收任务与版次随之改变
-    legal_variant: 未调度，未签收
-    status: 有效
-    timing: 中
-    parallel_risk: 无
-    note: 同源传递，待接身份不作为独立签收
-    scenario: S8-1
   test_s06_update_and_usage.py::Update::test_restore_media_and_human_paragraph:
     group: E
     clauses:
@@ -1604,24 +1377,6 @@ nodes:
     parallel_risk: 无
     note: 2.0.10 合审返修。仅签实际离线行为，Flash 消费效果未实跑
     scenario: X3-1
-  test_knowledge_task.py::InstalledKnowledge::test_s06_project_root_cli_header_vs_body_split_and_policy_independence:
-    group: D
-    clauses:
-    - D1
-    - D2
-    - D9
-    stage: S06
-    capability: 知识按登记送达
-    guard: S06：--project-root CLI、头部查询与正文深检分离及企业 rule_refs 隔离
-    entry: node knowledge-task.mjs --project-root "." 与 adapt-scan.mjs --status
-    upstream: 候选 Maison 与隔离消费仓
-    consequence: 头部合法但正文损坏不阻塞只读发现而由深检拒收；企业规则不混入项目知识目录且与工程知识启停独立
-    legal_variant: 停用工程知识不改变企业规则隔离
-    status: 有效
-    timing: 快
-    parallel_risk: 无
-    note: S06 离线验证
-    scenario: S06-1
   test_s03_story_and_svg.py::StoryDraft::test_full_design_uses_its_own_admitted_acceptance:
     group: B
     clauses:
@@ -1668,7 +1423,7 @@ nodes:
     stage: S11
     capability: 结构检查与原生独立读稿
     guard: S11：精确编号边界、免刚性图/表限制、退场旧 reader-review-task，以及原生独审否决→补证→复审→复用→仅换审读重审
-    entry: story-cli check 与 deliverDesignPublication(story.review@1)
+    entry: story-cli check 与 deliverDesignPublication（story-review 绑定）
     upstream: 候选 Maison 与隔离消费仓
     consequence: AC-1 不与 AC-10 或代码块混认；拒作者读者同会话；仅改审读指引只重审不重派作者；无变化重入零新增调用
     legal_variant: 无流程图与无字面交付物标题的简单稿可过结构检查
@@ -1695,23 +1450,6 @@ nodes:
     parallel_risk: 无
     note: 2.0.10 合审返修。仅签实际离线行为，Flash 消费效果未实跑
     scenario: S7-1
-  test_s04_review_and_publish.py::ChannelBoundary::test_put_response_lost_then_recovered_and_restored:
-    group: F
-    clauses:
-    - F3
-    - F4
-    stage: S11
-    capability: 发布身份保护
-    guard: 真实写入已落地但同次发送响应丢失
-    entry: 目录适配器、原操作补查、远端恢复
-    upstream: 固定版 Maison 与隔离消费仓
-    consequence: 免重传并按原备份恢复，保留本地后改
-    legal_variant: 没有发送回执时间仍可凭同件查证
-    status: 有效
-    timing: 中
-    parallel_risk: 无
-    note: 2.0.10 合审返修。仅签实际离线行为，Flash 消费效果未实跑
-    scenario: S11-3
   test_s06_update_and_usage.py::Update::test_independent_decision_cannot_be_replaced_by_current_work:
     group: E
     clauses:
@@ -1921,26 +1659,6 @@ nodes:
     parallel_risk: 无
     note: 2.0.10 S03 离线实证
     scenario: S1-3
-  ? test_in_place_adapt_and_distribution.py::S42LegacyCleanupNativeInstallAndRetiredFlagsTests::test_s04_non_default_root_purpose_check_and_9_to_13_upgrade
-  : group: H
-    clauses:
-    - H1
-    - H2
-    - H3
-    - H4
-    - D9
-    stage: S0
-    capability: 非默认根安装、按用途诊断、同号异内容拒绝与九项升十三项保选择
-    guard: 停用归档/默认关闭规则误报全局失败、同号覆盖与升级擅启旧停用项
-    entry: publish_to_demo.install_extension、entries.mjs --purpose、yaml.mjs
-    upstream: 离线候选 Maison 3.1.0 与隔离消费仓
-    consequence: 主动停归档后本地与通用检查通过而归档用途报缺，升级保持 8 项调度且逐项启用递增
-    legal_variant: 非默认 extension_dir=pkg、yaml 空配置/语法错/缺环境三分返回
-    status: 有效
-    timing: 中
-    parallel_risk: 无
-    note: 2.0.10 S04 离线实证
-    scenario: S0-4
   test_figure_view.py::ExistingFigures::test_first_enhancement_from_status_and_back:
     group: B
     clauses:
@@ -1978,61 +1696,6 @@ nodes:
     parallel_risk: 无
     note: S10 离线验证
     scenario: S10-1
-  test_usage.py::WriteProtection::test_s14_usage_entry_toggle_and_independent_version_parsing:
-    group: I
-    clauses:
-    - I1
-    - I2
-    - I7
-    stage: S14
-    capability: 项目入口绑定与独立版本解析
-    guard: 停用 usage-entry 误关更新/知识，或手工参数注入、单边配置损坏清空另一版本
-    entry: extension.ts disable usage-entry、story-cli usage --finalize 与 readEnvironmentVersions
-    upstream: 候选版 Maison 与隔离消费仓
-    consequence: 13 项绑定就位，停用 usage-entry 零连带影响，禁用标志零写入，YAML/JSON 版本各自独立
-    legal_variant: 仅损坏 manifest.yaml 时 Framework 版本仍完整保留
-    status: 有效
-    timing: 中
-    parallel_risk: 无
-    note: 2.0.10 S14 离线回归
-    scenario: S14-1
-  test_usage.py::WriteProtection::test_s14_direct_micro_edit_candidate_conflict_and_timing_gap:
-    group: I
-    clauses:
-    - I2
-    - I3
-    - I5
-    - I8
-    stage: S14
-    capability: 主会话直接微改结算与候选保护
-    guard: 缺起点伪造耗时或写零、纯验证入账、重复累加或改写被验候选账本
-    entry: story-cli usage --finalize --direct --evidence
-    upstream: 候选版 Maison 与隔离消费仓
-    consequence: 无开工事件保完成行并报 timing_gap，配对事件累计真实秒数，候选冲突停写保现场
-    legal_variant: 同工号幂等零增量，无 Story 无提交亦可当次结算
-    status: 有效
-    timing: 中
-    parallel_risk: 无
-    note: 2.0.10 S14 离线回归
-    scenario: S14-1
-  test_usage_entries.py::StoryCommandsRecordUse::test_s14_direct_publication_finalize_reuse_revision_and_unreviewed_guard:
-    group: I
-    clauses:
-    - I2
-    - I4
-    - I8
-    stage: S14
-    capability: 原请求直接交稿结算
-    guard: 本地已审稿无法入账、复用旧稿重复记账或 required=false 误记成文
-    entry: 候选 Maison deliverDesignPublication 与 story-cli usage --finalize --request-file
-    upstream: 候选版 Maison 与隔离消费仓
-    consequence: 首次结算记入 story 与 review，复用零增量，免稿请求跳过零写入
-    legal_variant: 保持严格 schema 1，不写入私有字段
-    status: 有效
-    timing: 中
-    parallel_risk: 无
-    note: 2.0.10 S14 离线回归
-    scenario: S14-1
   test_usage_stats.py::EvidenceGaps::test_s14_design_step_and_readonly_stats_attribution:
     group: I
     clauses:
@@ -2067,22 +1730,6 @@ nodes:
     parallel_risk: 无
     note: 2.0.10 返修 1 R04/R15 对照
     scenario: S10-1
-  test_neutral_knowledge.py::ActiveKnowledge::test_rework_r17_no_false_positive_on_project_hooks_or_prose_table:
-    group: D
-    clauses:
-    - D9
-    stage: S06
-    capability: 项目知识自检防误报
-    guard: 合法项目路径 src/hooks/ 与普通阶段词对比表被误拒，同时真实插件机制坐标仍被拦截
-    entry: adapt-scan.mjs --status
-    upstream: 隔离消费仓与项目知识清单
-    consequence: 项目路径与普通对照表通过 selfCheck，真实插件机制路径 base/hooks/blueprint/author.md 仍判 FAIL
-    legal_variant: 正常项目知识不变仍为 PASS
-    status: 有效
-    timing: 快
-    parallel_risk: 无
-    note: 2.0.10 返修 1 R17 对照
-    scenario: S06-1
   test_s02_materials_and_blueprint.py::S03AcquireAndFetchSourceTests::test_group1_rework_r13_r14_explicit_review_gif_svg_receipt_and_footnotes:
     group: A
     clauses:
@@ -2134,41 +1781,6 @@ nodes:
     parallel_risk: 无
     note: 2.0.10 返修 1 R12 对照
     scenario: S12-1
-  test_s07_observer_and_harness_chain.py::S01ObserverBriefAndAttributionTests::test_rework_r07_observer_direct_trivial_policy_required_and_review_verified_boundary:
-    group: G
-    clauses:
-    - G1
-    - G3
-    stage: S15
-    capability: 观察端直接微型成文识别与独立审读边界
-    guard: 无蓝图且原话无 local/archive 字面时漏读直接请求，或由 archived/插件自报反推已审
-    entry: observe_target.mjs 与 end_target.story_delivery
-    upstream: 候选版 Maison 直接出版与隔离消费仓
-    consequence: 无蓝图规则成文可解析同请求与输出根，缺宿主原件记未核，archived 缺 ready 判词不记 review_verified
-    legal_variant: 真实已审直接稿报告 structure_ok、native_accepted 与 review_verified 均为 True
-    status: 有效
-    timing: 快
-    parallel_risk: 无
-    note: 2.0.10 返修 1 R07 对照
-    scenario: S15-1
-  test_usage.py::WriteProtection::test_rework_r05_r06_direct_evidence_stable_id_actor_preservation_and_no_second_ledger:
-    group: I
-    clauses:
-    - I2
-    - I4
-    - I8
-    stage: S14
-    capability: 直接微改结构化证据、稳定工号与旧轮补记保身份
-    guard: 纯文本编译日志或无目标 JSON 冒充完成、同活重编译重复计账、平行耗时账本残留或旧轮补记覆盖新身份
-    entry: story-cli usage --finalize --direct
-    upstream: 隔离消费仓与检查结果原件
-    consequence: 文本日志与缺正证/缺目标 JSON 被拒，同目标重编译幂等，仅写 usage-pending.json，旧轮补记不覆盖较新 agent/model
-    legal_variant: 新工作 ID 正常累计并保持严格 schema 1
-    status: 有效
-    timing: 快
-    parallel_risk: 无
-    note: 2.0.10 返修 1 R05/R06 对照
-    scenario: S14-1
   test_cu_knowledge_chain.py::DesignEvidence::test_s03_preselection_methods_review_defects_and_verifier_evidence_controls:
     group: D
     clauses:
@@ -2194,9 +1806,9 @@ nodes:
     - A4
     - B7
     stage: S7
-    capability: story_tool 真实宿主授权路径矩阵
-    guard: 未授权 SR 或 JSON 字符串假数组绕过原生 storyToolPaths 边界
-    entry: Maison design-publication.ts storyToolPaths
+    capability: extension_tool 真实宿主授权路径矩阵
+    guard: 未授权 SR 或 JSON 字符串假数组绕过原生 extensionToolPaths 边界
+    entry: Maison design-publication.ts extensionToolPaths
     upstream: 隔离消费仓与已签发 Story 写域
     consequence: 正文、请求、蓝图与已签材料通过授权，未签 SR 路径被原样拒绝
     legal_variant: 单文件与多文件数组在授权集合内均可通过
@@ -2223,25 +1835,6 @@ nodes:
     parallel_risk: 无
     note: 2.0.10 闭环 S05 对照
     scenario: S7-1
-  test_in_place_adapt_and_distribution.py::S42LegacyCleanupNativeInstallAndRetiredFlagsTests::test_s07_adapter_contract_bridge_dedup_purpose_and_demo_fetch:
-    group: H
-    clauses:
-    - H1
-    - H2
-    - H3
-    - H4
-    stage: S0
-    capability: 宿主桥去重、用途透传、对接静态合同与真实 demo 取件
-    guard: 桥路径重复计数、未知 --purpose 回退、旧/空对接放行、未确认旧知识自动 enabled:true 或真实 demo story.js 拒收 --batch-dir
-    entry: entries.mjs / adapt-scan.mjs / story-cli init (demo story.js)
-    upstream: 隔离消费仓与主仓 demo 对接脚本
-    consequence: present_bridges 去重保 bridge_adapters、未知 purpose 退出 2、旧/空脚本被拦截、旧登记保 false 与顺序、demo story.js 实跑 AR90006 取件成功
-    legal_variant: 空仓首次 --apply 写入 entries:[] 正常通过
-    status: 有效
-    timing: 中
-    parallel_risk: 无
-    note: 2.0.10 闭环 S07 对照
-    scenario: S0-3
   test_knowledge_task.py::InstalledKnowledge::test_s03_verifier_knowledge_direct_binding_and_revision_invalidation:
     group: D
     clauses:
@@ -2255,24 +1848,6 @@ nodes:
     upstream: 隔离消费仓与已登记业务知识
     consequence: 独核按阶段直收共享知识协议与原始登记知识，缺登记、越权或换版时结论失效
     legal_variant: 仅选定阶段与适用知识送达对应角色
-    status: 有效
-    timing: 快
-    parallel_risk: 无
-    note: 2.0.10 闭环 S03 对照
-    scenario: X3-1
-  test_knowledge_task.py::InstalledKnowledge::test_s03_yaml_category_propagation_empty_disabled_corrupt_and_duplicate_rule_ids:
-    group: D
-    clauses:
-    - D1
-    - D2
-    - D9
-    stage: X3
-    capability: YAML 错误分类贯穿与知识清单边界校验
-    guard: 环境缺解析器与知识语法错误混为一类、停用条目误加载或重复编号漏报
-    entry: knowledge.mjs + knowledge-task.mjs
-    upstream: 隔离消费仓与多形态知识清单
-    consequence: environment 报 yaml_parser_unavailable，syntax 报 yaml_syntax_error，空/停用清单合法返回，重复规则 ID 明确检出
-    legal_variant: 合法空知识清单零错误返回
     status: 有效
     timing: 快
     parallel_risk: 无
@@ -2363,23 +1938,6 @@ nodes:
     parallel_risk: 无
     note: 补齐未映射测试节点
     scenario: X2-1
-  test_neutral_knowledge.py::ActiveKnowledge::test_7_4_story_policy_rule_refs_four_arrival_points:
-    group: B
-    clauses:
-    - B1
-    - D3
-    stage: S7
-    capability: story-policy 规则引用四类落点核验
-    guard: 策略规则引用缺失、锚点错位或与现行条款脱节
-    entry: story-policy.mjs 与规则引用加载
-    upstream: 隔离消费仓与策略绑定
-    consequence: 四类落点均指向实际在场规则文件与有效区段
-    legal_variant: 停用 story-policy 时不伪造策略通过
-    status: 有效
-    timing: 快
-    parallel_risk: 无
-    note: 补齐未映射测试节点
-    scenario: S7-1
   test_publish_to_demo.py::APublishTargetInGitMustBeClean::test_cli_main_dry_run_and_isolated_upgrade_binding_controls:
     group: H
     clauses:
@@ -2469,23 +2027,6 @@ nodes:
     parallel_risk: 无
     note: 2.0.10 闭环 S02 对照
     scenario: S1-1
-  test_s03_story_and_svg.py::StoryDraft::test_r8_1_check_reuses_detail_and_distinguishes_standalone_unreviewed_verified_drift_ambiguous:
-    group: B
-    clauses:
-    - B6
-    - B8
-    stage: S7
-    capability: story-cli check 复用宿主详情并区分五种审读与漂移状态
-    guard: 本地结构检查冒充同版已审，或混淆独立稿、未审、已审、改后漂移与多候选歧义
-    entry: story-cli check --json
-    upstream: 隔离消费仓与受管/独立 Story 正文
-    consequence: 清晰输出 check_scope=local_structure_only 及 host_review_verified/draft_sha256_matches/unverified_scope
-    legal_variant: 无受管请求的纯本地稿明确标出未关联受管原请求
-    status: 有效
-    timing: 快
-    parallel_risk: 无
-    note: S08 补齐的五项历史未映射节点之一
-    scenario: S7-1
   test_s03_story_and_svg.py::StoryDraft::test_r8_3_8_4_chapters_guides_and_story_tool_scratch_helpers:
     group: B
     clauses:
@@ -2528,9 +2069,9 @@ nodes:
     - B8
     - H2
     stage: S7
-    capability: story.validate@1 生产动作、entries validation 用途与协调器真闭环
+    capability: story-validation 检查动作、entries validation 用途与协调器真闭环
     guard: 默认开启专业校验、未知 purpose 回退、漏非 AC 前缀编号、from_sources 反推表格或改依赖不令旧校验失效
-    entry: Maison selectStoryValidation / storyValidationMaterial / runDesignExtensionAction / parseStoryValidationResult / deliverDesignPublication + entries.mjs
+    entry: Maison selectPublicationValidation / publicationValidationMaterial / runDesignExtensionAction / parsePublicationValidationResult / deliverDesignPublication + entries.mjs
     upstream: 隔离消费仓与固定 Maison 3.1.0 协调器
     consequence: 默认关闭未选零次，无身份替身先被拒，坏稿反例自动退回修正后过独审，同反例无进展暂停，bound/none/from_sources 分流准确，修改 validation_inputs 立即令 scope_sha256 失效
     legal_variant: 无蓝图微型稿（acceptance.kind=none）不造编号直接通过
@@ -2539,24 +2080,6 @@ nodes:
     parallel_risk: 无
     note: 2.0.10 闭环 S05 对照
     scenario: S7-1
-  test_s04_review_and_publish.py::ChannelBoundary::test_7_6_archive_story_preserves_safe_recovery_adapter_missing_reason:
-    group: F
-    clauses:
-    - F1
-    - F3
-    - F4
-    stage: S11
-    capability: 受管归档缺失对接时保留安全恢复原因
-    guard: 对接脚本缺失时抛未分类异常或破坏远端安全恢复基线
-    entry: archive-story.mjs 与 publish.mjs
-    upstream: 缺对接脚本的隔离消费仓
-    consequence: 返回结构化 waiting 原因并保护原稿与远端状态零写入
-    legal_variant: 对接齐备且获准时走正常归档读回
-    status: 有效
-    timing: 快
-    parallel_risk: 无
-    note: S08 补齐的五项历史未映射节点之一
-    scenario: S11-1
   test_s06_update_and_usage.py::Update::test_s06_readonly_status_inventory_no_draft_path_and_concurrent_resume:
     group: E
     clauses:
@@ -2593,25 +2116,6 @@ nodes:
     parallel_risk: 无
     note: 2.0.10 闭环 S06 对照
     scenario: S10-1
-  test_usage.py::WriteProtection::test_7_5_real_producer_reports_strict_r05_and_no_settlement_clock:
-    group: I
-    clauses:
-    - I1
-    - I2
-    - I4
-    - I8
-    stage: S12
-    capability: 真实无模型生产者报告严格 R05 归属与禁猜结算时钟
-    guard: 手拼 JSON 或纯验证冒充完成、同作者会话误归因、无原时间按结算时刻建 .usage-id
-    entry: Maison runCompile / generateRequestScriptReport + story-cli usage --finalize --direct
-    upstream: 隔离消费仓与真实无模型编译/请求检查报告
-    consequence: 真实生产者报告唯一归属且幂等，无目标/无改动/中大型借 direct/缺原时间均零写入拒收
-    legal_variant: 新内容指纹的真实修改正常累计耗时与步骤
-    status: 有效
-    timing: 中
-    parallel_risk: 无
-    note: S08 补齐的五项历史未映射节点之一
-    scenario: S12-1
   test_usage.py::WriteProtection::test_s07_update_completion_preserved_when_start_missing_and_unattributable_rejected:
     group: I
     clauses:
@@ -2781,21 +2285,2333 @@ nodes:
     parallel_risk: 无
     note: 2.0.10 返修 2 S06 对照（R03 / R04 / R05）
     scenario: S10-1
-  test_usage.py::WriteProtection::test_s07_verifier_review_attribution_and_no_dead_target_fingerprint_export:
+  test_adapt_ownership.py::OnlyKnowledgeChangesReopenAdaptation::test_managed_files_are_told_apart_by_what_depends_on_them:
+    group: H
+    clauses:
+    - H4
+    - H3
+    stage: S0
+    capability: 适配状态｜随包文件与企业知识变化
+    guard: 受管文件一有改动就笼统报损坏
+    entry: adapt-scan.mjs --status、entries.mjs --action check
+    consequence: 按依赖分列：绑定所用文件指到那一项，知识清单只列入改动
+    legal_variant: 只有换行不同的干净检出不算改动
+    status: 有效
+    scenario: S0-3
+  ? test_adapt_ownership.py::OnlyKnowledgeChangesReopenAdaptation::test_unreadable_enterprise_knowledge_keeps_the_recorded_conclusion
+  : group: H
+    clauses:
+    - H4
+    - D9
+    stage: S0
+    capability: 适配状态｜随包文件与企业知识变化
+    guard: 企业清单一时读不出就把已有适配结论抹掉
+    entry: adapt-scan.mjs --status、entries.mjs --action check
+    consequence: 保留原结论并说明这次没核到
+    legal_variant: 恢复可读后按原结论继续
+    status: 有效
+    scenario: S0-3
+  ? test_adapt_ownership.py::OnlyKnowledgeChangesReopenAdaptation::test_versions_and_channels_do_not_reopen_adaptation_but_enterprise_changes_ask_for_a_look
+  : group: H
+    clauses:
+    - H4
+    - D9
+    stage: S0
+    capability: 适配状态｜随包文件与企业知识变化
+    guard: 换包版本或只换渠道脚本就要求重新适配；企业规约改了却没人提示
+    entry: adapt-scan.mjs --status、entries.mjs --action check
+    consequence: 版本与渠道变化仍是已适配；企业条目变化只提示复核并写明影响
+    legal_variant: 只列受影响的项目条目即可，不要求全部重审
+    status: 有效
+    scenario: S0-3
+  ? test_adapt_ownership.py::TheProjectListIsNeverReplacedByAnEmptyOne::test_a_lost_list_is_restored_from_the_repository_not_recreated
+  : group: D
+    clauses:
+    - D9
+    - H4
+    stage: S0
+    capability: 项目知识清单｜丢失、迁入与保序
+    guard: 清单丢了就新建一份空的，原有登记没了
+    entry: adapt-scan.mjs --status / --apply
+    consequence: 指明从版本库找回，不新建
+    legal_variant: 清单不再被跟踪、只剩原件时建清单并列出待登记件
+    status: 有效
+    scenario: S0-3
+  test_adapt_ownership.py::TheProjectListIsNeverReplacedByAnEmptyOne::test_knowledge_from_1x_keeps_its_order_and_switches:
+    group: H
+    clauses:
+    - H2
+    - D9
+    stage: S0
+    capability: 项目知识清单｜丢失、迁入与保序
+    guard: 迁入 1.x 知识时打乱次序或把停用的打开
+    entry: adapt-scan.mjs --status / --apply
+    consequence: 次序和停用标记原样
+    legal_variant: 目标已有清单时不覆盖
+    status: 有效
+    scenario: S0-3
+  ? test_adapt_ownership.py::FeedbackWorksWhereverTheExtensionIsInstalled::test_the_command_written_in_the_skill_runs_from_a_renamed_extension_directory
+  : group: F
+    clauses:
+    - F5
+    - H1
+    stage: S0
+    capability: 使用问题反馈｜非默认扩展目录
+    guard: 扩展目录改名后，页面上写的命令跑不起来
+    entry: 反馈 Skill 正文里的命令
+    consequence: 按页面命令原样执行成功
+    legal_variant: 默认目录同样可用
+    status: 有效
+    scenario: S0-5
+  ? test_in_place_adapt_and_distribution.py::S42LegacyCleanupNativeInstallAndRetiredFlagsTests::test_s04_non_default_root_keeps_choices_across_upgrade
+  : group: H
+    clauses:
+    - H2
+    - H4
+    stage: S0
+    capability: 安装状态｜启停、升级与取件
+    guard: 升级把用户打开的归档关掉或把关掉的入口打开，同号异内容被静默覆盖
+    entry: extension.ts install/enable/disable、entries.mjs、adapt-scan.mjs
+    consequence: 每项启停原样保留；同号异内容拒绝；各项未启用分别说明
+    legal_variant: 停用非必需能力后安装状态仍是就绪
+    status: 有效
+    scenario: S0-2
+  ? test_in_place_adapt_and_distribution.py::S42LegacyCleanupNativeInstallAndRetiredFlagsTests::test_s07_adapter_files_bridge_dedup_and_real_fetch
+  : group: H
+    clauses:
+    - H1
+    - H3
+    stage: S0
+    capability: 安装状态｜启停、升级与取件
+    guard: 多个宿主共用一条桥时少报，或缺归档脚本拖累取件
+    entry: extension.ts install/enable/disable、entries.mjs、adapt-scan.mjs
+    consequence: 桥按路径去重且保留各宿主状态；对接文件按用途分别报；随包脚本真实取件成功
+    legal_variant: 没有旧登记时不自动标为启用
+    status: 有效
+    scenario: S0-2
+  test_knowledge_task.py::InstalledKnowledge::test_each_source_reports_its_own_state:
+    group: D
+    clauses:
+    - D1
+    - D9
+    - H1
+    stage: S2
+    capability: 两处知识｜查询与状态
+    guard: 一处清单坏了，另一处也查不到；丢失被说成从未建立
+    entry: knowledge-query 与 adapt-scan 的知识状态
+    consequence: 五种状态分得开，坏一件只少一件
+    legal_variant: 全部停用、合法空清单都算正常
+    status: 有效
+    scenario: S2-5
+  test_knowledge_task.py::InstalledKnowledge::test_query_reads_headers_and_adaptation_checks_bodies:
+    group: D
+    clauses:
+    - D1
+    - D9
+    stage: S2
+    capability: 两处知识｜查询与状态
+    guard: 查询时深检正文，或把成文政策混进知识
+    entry: knowledge-query 与 adapt-scan 的知识状态
+    consequence: 查询只读清单与文件头，正文问题由适配自查报出
+    legal_variant: 正文有瑕疵的条目仍可被查到
+    status: 有效
+    scenario: S2-5
+  test_knowledge_task.py::InstalledKnowledge::test_same_rule_id_in_two_places_stays_apart:
+    group: D
+    clauses:
+    - D3
+    - D9
+    stage: S2
+    capability: 两处知识｜查询与状态
+    guard: 两处同号条目按加载顺序互相覆盖
+    entry: knowledge-query 与 adapt-scan 的知识状态
+    consequence: 分别列出并各带原件路径
+    legal_variant: 缺 YAML 读取器报环境问题，不当内容错误
+    status: 有效
+    scenario: S2-5
+  test_multi_case_cli.py::OneRunPerRequirement::test_a_failed_run_is_never_started_again_by_itself:
+    group: G
+    clauses:
+    - G5
+    stage: S13
+    capability: 多用例启动｜获准次数
+    guard: 内容被拒或鉴权失败后自动再起一次，多花一次额度
+    entry: run_multi_case 启动与监督
+    consequence: 启动次数保持一次，原因留在记录里
+    legal_variant: 有权者另行授权后可再起
+    status: 有效
+    scenario: S13-2
+  test_multi_case_cli.py::OneRunPerRequirement::test_an_unconfirmed_start_is_not_repeated:
+    group: G
+    clauses:
+    - G5
+    stage: S13
+    capability: 多用例启动｜获准次数
+    guard: 启动没得到确认就重发，变成两次运行
+    entry: run_multi_case 启动与监督
+    consequence: 不重发，标为待核
+    legal_variant: 后来核实已启动就沿原运行继续
+    status: 有效
+    scenario: S13-2
+  ? test_multi_case_cli.py::Batch2ObservationClockAndWaitingTests::test_system_requirement_follows_the_case_not_the_number_format
+  : group: A
+    clauses:
+    - A1
+    - G4
+    stage: S13
+    capability: 终点核对｜归属按用例声明
+    guard: 观察端按单号长相自己猜是不是系统单
+    entry: end_target.observe
+    consequence: 按用例声明判断
+    legal_variant: 单号像系统单的本地用例按本地核
+    status: 有效
+    scenario: S13-1
+  test_neutral_knowledge.py::ActiveKnowledge::test_disabled_and_lost_items_leave_the_rest:
+    group: D
+    clauses:
+    - D1
+    - D9
+    stage: S2
+    capability: 两处知识｜启用范围与政策出处
+    guard: 停用或缺失一条就整体查不到
+    entry: knowledge-query、story-policy.mjs
+    consequence: 其余条目照常可查并点名缺的那条
+    legal_variant: 停用项不列也不报错
+    status: 有效
+    scenario: S2-5
+  test_neutral_knowledge.py::ActiveKnowledge::test_only_pointers_into_the_plugin_itself_are_refused:
+    group: D
+    clauses:
+    - D9
+    stage: S2
+    capability: 两处知识｜启用范围与政策出处
+    guard: 项目知识引用工程同名目录被误拦，或指向插件机制的链接被放过
+    entry: knowledge-query、story-policy.mjs
+    consequence: 只有指向插件机制目录的才报错
+    legal_variant: 引用企业条目、普通职责表都允许
+    status: 有效
+    scenario: S2-5
+  test_neutral_knowledge.py::ActiveKnowledge::test_policy_lists_both_catalogs_and_every_enabled_source:
+    group: B
+    clauses:
+    - B7
+    - D1
+    stage: S2
+    capability: 两处知识｜启用范围与政策出处
+    guard: 政策出处少列一处清单或停用后仍列
+    entry: knowledge-query、story-policy.mjs
+    consequence: 政策原件、两处清单、全部已启用原件都是出处；坏一件少列一件并点名
+    legal_variant: 没建过项目知识、免写、本地来源各有正常结论
+    status: 有效
+    scenario: S2-5
+  test_prompt_pages.py::PromptPages::test_every_stage_page_reaches_that_stage_whatever_the_host_calls_the_moment:
+    group: G
+    clauses:
+    - G1
+    - D6
+    stage: S7
+    capability: 提示页｜命令、链接与分工
+    guard: 阶段页少挂、挂错或文件不在却没人发现
+    entry: 随包各阶段页面
+    consequence: 逐项指名报出
+    legal_variant: 宿主给时点改名不影响结论
+    status: 有效
+    scenario: S7-1
+  test_prompt_pages.py::PromptPages::test_every_taught_command_is_one_the_cli_accepts:
+    group: G
+    clauses:
+    - G1
+    - G2
+    stage: S7
+    capability: 提示页｜命令、链接与分工
+    guard: 页面教的命令或参数脚本不收
+    entry: 随包各阶段页面
+    consequence: 每条命令和行内参数都能被随包脚本识别
+    legal_variant: 占位符按页内说明代入
+    status: 有效
+    scenario: S7-1
+  test_prompt_pages.py::PromptPages::test_links_and_anchors_lead_somewhere:
+    group: G
+    clauses:
+    - G1
+    - B1
+    stage: S7
+    capability: 提示页｜命令、链接与分工
+    guard: 页面链接或锚点指空
+    entry: 随包各阶段页面
+    consequence: 逐条能打开
+    legal_variant: 外部工程占位路径不核
+    status: 有效
+    scenario: S7-1
+  test_prompt_pages.py::PromptPages::test_pages_do_not_teach_what_the_host_or_the_rules_decide:
+    group: G
+    clauses:
+    - G1
+    - D9
+    stage: S7
+    capability: 提示页｜命令、链接与分工
+    guard: 页面代替宿主或规则下结论，或写宿主内部路径
+    entry: 随包各阶段页面
+    consequence: 相应写法为零
+    legal_variant: 说明由谁判断是允许的
+    status: 有效
+    scenario: S7-1
+  test_publish_to_demo.py::TwoPackagesFromOneSource::test_one_source_gives_two_identified_packages_and_both_install:
+    group: H
+    clauses:
+    - H1
+    - H3
+    - D9
+    stage: S0
+    capability: 组包｜基础包与完整包
+    guard: 两种包身份混同，或装上后有文件没归属
+    entry: publish_to_demo.py
+    consequence: 两包各有身份、通用层摘要相同，都能装进空宿主
+    legal_variant: 项目知识不随包
+    status: 有效
+    scenario: S0-3
+  test_publish_to_demo.py::TwoPackagesFromOneSource::test_packages_carry_no_batch_numbers_or_case_answers:
+    group: D
+    clauses:
+    - D9
+    - G4
+    stage: S0
+    capability: 组包｜基础包与完整包
+    guard: 包里带批次号、验收编号或被测单据
+    entry: publish_to_demo.py
+    consequence: 两种包搜索为零
+    legal_variant: 通用示例单号允许
+    status: 有效
+    scenario: S0-3
+  test_publish_to_demo.py::TwoPackagesFromOneSource::test_the_receipt_separates_installed_retained_and_effective:
+    group: H
+    clauses:
+    - H4
+    - H2
+    stage: S0
+    capability: 组包｜基础包与完整包
+    guard: 人工改过的入口被覆盖，或保留了却报成已更新
+    entry: publish_to_demo.py
+    consequence: 回执分列已装、保留与是否可达
+    legal_variant: 没有人工改动时三项一致
+    status: 有效
+    scenario: S0-3
+  test_publish_to_demo.py::TwoPackagesFromOneSource::test_unfit_sources_stop_before_anything_is_written:
+    group: H
+    clauses:
+    - H3
+    - H4
+    stage: S0
+    capability: 组包｜基础包与完整包
+    guard: 缺件、错默认值、凭据或过程件被打进包
+    entry: publish_to_demo.py
+    consequence: 写任何文件之前逐项指名拒绝
+    legal_variant: 没有项目知识不算缺件
+    status: 有效
+    scenario: S0-3
+  test_requirement_source.py::OnlyTheInstalledEnterpriseLayerDecides::test_base_package_never_reaches_an_enterprise_system:
+    group: D
+    clauses:
+    - D9
+    - A1
+    stage: S1
+    capability: 需求归属｜只由企业层判断
+    guard: 基础包执行了旁边残留的旧企业脚本
+    entry: story-cli、fetch-source.mjs、story-policy.mjs
+    consequence: 按本地单办，只提示残留没有使用
+    legal_variant: 基础包照常开发本地单
+    status: 有效
+    scenario: S1-4
+  test_requirement_source.py::OnlyTheInstalledEnterpriseLayerDecides::test_broken_enterprise_script_is_not_a_local_ticket:
+    group: A
+    clauses:
+    - A1
+    - H4
+    stage: S1
+    capability: 需求归属｜只由企业层判断
+    guard: 识别脚本坏了就当成本地单
+    entry: story-cli、fetch-source.mjs、story-policy.mjs
+    consequence: 报企业能力不可用，命令不中途退出
+    legal_variant: 材料已在本地时，明示目录可继续
+    status: 有效
+    scenario: S1-4
+  test_requirement_source.py::OnlyTheInstalledEnterpriseLayerDecides::test_local_source_still_gets_a_publication_verdict:
+    group: B
+    clauses:
+    - B7
+    - A1
+    stage: S1
+    capability: 需求归属｜只由企业层判断
+    guard: 本地来源因为没有外部单号停等
+    entry: story-cli、fetch-source.mjs、story-policy.mjs
+    consequence: 按宿主给的单号和规模得出结论
+    legal_variant: 判断不了归属时才等
+    status: 有效
+    scenario: S1-4
+  ? test_requirement_source.py::OnlyTheInstalledEnterpriseLayerDecides::test_swapping_only_the_rule_moves_fetching_and_publication
+  : group: D
+    clauses:
+    - D9
+    - A1
+    stage: S1
+    capability: 需求归属｜只由企业层判断
+    guard: 通用层写死单号规则
+    entry: story-cli、fetch-source.mjs、story-policy.mjs
+    consequence: 只换企业识别脚本，取材去向与成文义务一起换
+    legal_variant: 通用层一个字节不动
+    status: 有效
+    scenario: S1-4
+  test_run_measurement.py::S01MeasurementAndAttributionTests::test_only_whole_old_versions_count_as_historical:
+    group: G
+    clauses:
+    - G4
+    stage: S13
+    capability: 运行计量｜历史版本识别
+    guard: 2.0.10 被当成 2.0.1 的历史运行
+    entry: measure_run
+    consequence: 按整段版本号认
+    legal_variant: 真正的旧版本仍归历史
+    status: 有效
+    scenario: S13-2
+  ? test_s02_materials_and_blueprint.py::S03AcquireAndFetchSourceTests::test_the_real_host_carries_the_confirmed_selection_into_acquisition
+  : group: A
+    clauses:
+    - A3
+    - C2
+    - A1
+    stage: S1
+    capability: 受管取材｜确认结果交到动作
+    guard: 没核实用户答复就选定来源，或用户更正后仍沿用
+    entry: 宿主 --prepare-source → fetch-source.mjs
+    consequence: 受理、提问、答复、确认、取材走完真实宿主；更正后原选择失效
+    legal_variant: 只取件的请求不进入 Goal
+    status: 有效
+    scenario: S1-1
+  test_s02_materials_and_blueprint.py::OneInventoryServesEveryEntry::test_a_ticket_with_only_a_dropped_in_draft_is_a_ticket:
+    group: A
+    clauses:
+    - A1
+    - A2
+    stage: S1
+    capability: 材料盘点｜直放稿、补件与选用
+    guard: 只放了一份原稿的单被说成不存在
+    entry: story-cli init / import / inputs
+    consequence: 单号、单目录、收件箱得到同一份原件
+    legal_variant: 宿主刚建的空目录不算单
+    status: 有效
+    scenario: S1-3
+  ? test_s02_materials_and_blueprint.py::OneInventoryServesEveryEntry::test_asking_only_for_the_files_or_for_a_plain_folder_reads_directly
+  : group: A
+    clauses:
+    - A1
+    - F1
+    stage: S1
+    capability: 材料盘点｜直放稿、补件与选用
+    guard: 只要资料也被要求确认范围
+    entry: story-cli init / import / inputs
+    consequence: 直接读取并交回
+    legal_variant: 明示普通目录同样直读
+    status: 有效
+    scenario: S1-3
+  test_s02_materials_and_blueprint.py::OneInventoryServesEveryEntry::test_dropped_in_drafts_and_supplements_travel_together:
+    group: A
+    clauses:
+    - A2
+    - A4
+    stage: S1
+    capability: 材料盘点｜直放稿、补件与选用
+    guard: 直放稿与补件只带一样，或没说明的散件自动进入
+    entry: story-cli init / import / inputs
+    consequence: 一起盘点，差异照样板填写后导入
+    legal_variant: 没再提到的件沿用上次取舍
+    status: 有效
+    scenario: S1-3
+  ? test_s02_materials_and_blueprint.py::OneInventoryServesEveryEntry::test_one_bad_file_or_a_picture_nobody_wants_does_not_hold_the_rest
+  : group: A
+    clauses:
+    - A2
+    - A5
+    stage: S1
+    capability: 材料盘点｜直放稿、补件与选用
+    guard: 一份坏文件或没人要的图挡住全部材料
+    entry: story-cli init / import / inputs
+    consequence: 其余照常，坏件点名
+    legal_variant: 没变的 Word 不重转
+    status: 有效
+    scenario: S1-3
+  ? test_s02_materials_and_blueprint.py::OneInventoryServesEveryEntry::test_only_a_reply_the_host_ties_to_this_question_settles_the_scope
+  : group: C
+    clauses:
+    - C2
+    - C3
+    - A3
+    stage: S1
+    capability: 材料盘点｜直放稿、补件与选用
+    guard: 错单、上轮、提问前的话或更正过的旧答复被当成确认
+    entry: story-cli init / import / inputs
+    consequence: 只有宿主核到本题的答复才写选用记录
+    legal_variant: 答了但范围没定时材料照样登记
+    status: 有效
+    scenario: S1-3
+  test_s02_materials_and_blueprint.py::OneInventoryServesEveryEntry::test_review_returns_with_the_same_name_both_arrive:
+    group: A
+    clauses:
+    - A2
+    - C4
+    stage: S1
+    capability: 材料盘点｜直放稿、补件与选用
+    guard: 两份同名评审回稿互相覆盖
+    entry: story-cli init / import / inputs
+    consequence: 两份都到，路径分开
+    legal_variant: 内容相同也各自可追
+    status: 有效
+    scenario: S1-3
+  ? test_s02_materials_and_blueprint.py::OneInventoryServesEveryEntry::test_unused_text_leaves_the_combined_draft_and_cannot_sneak_back
+  : group: A
+    clauses:
+    - A3
+    - E4
+    stage: S1
+    capability: 材料盘点｜直放稿、补件与选用
+    guard: 排除的正文留在合并稿里，或经人改过的合并稿绕回来
+    entry: story-cli init / import / inputs
+    consequence: 合并稿不含排除件；人改稿单独列出、默认不用
+    legal_variant: 用户点名并给出原话时可以用
+    status: 有效
+    scenario: S1-3
+  ? test_s02_materials_and_blueprint.py::OneInventoryServesEveryEntry::test_without_the_host_reads_only_the_dependent_step_waits
+  : group: A
+    clauses:
+    - A3
+    - G2
+    stage: S1
+    capability: 材料盘点｜直放稿、补件与选用
+    guard: 宿主没有公开读口就全部停下，或自己认定已确认
+    entry: story-cli init / import / inputs
+    consequence: 盘点、登记、检查照常，选用停在未核实
+    legal_variant: 读口回来后同一组参数接着办，不重问
+    status: 有效
+    scenario: S1-3
+  test_s03_story_and_svg.py::StoryDraft::test_check_keeps_each_conclusion_apart:
+    group: G
+    clauses:
+    - G3
+    - B7
+    - G2
+    stage: S7
+    capability: 本地检查｜结论分开
+    guard: 查过结构就说已完成，或几张请求都对得上时猜一张
+    entry: story-cli check
+    consequence: 结构、请求、初稿、收件、独审、整单各说各的
+    legal_variant: 没有请求管着的稿照常检查
+    status: 有效
+    scenario: S7-1
+  test_s03_story_and_svg.py::OneReadingOfTheStory::test_a_drifted_diagram_comes_with_both_ready_made_commands:
+    group: B
+    clauses:
+    - B3
+    - G1
+    stage: S7
+    capability: 稿件解析｜四处入口同一结论
+    guard: 图与正文不一致时只说错、不给办法
+    entry: story-describe.mjs、story-tool.mjs、story-validate.mjs、story-cli check
+    consequence: 回件给出两条可直接运行的命令
+    legal_variant: 由用户选保留哪一边
+    status: 有效
+    scenario: S7-1
+  test_s03_story_and_svg.py::OneReadingOfTheStory::test_a_group_left_unnumbered_is_reported_and_filled_in_one_go:
+    group: B
+    clauses:
+    - B1
+    - B6
+    stage: S7
+    capability: 稿件解析｜四处入口同一结论
+    guard: 漏号要逐处返工，或整理时改坏链接
+    entry: story-describe.mjs、story-tool.mjs、story-validate.mjs、story-cli check
+    consequence: 整组一次补齐，再跑没有差异
+    legal_variant: 没被链接指到的四级标题只请作者确认
+    status: 有效
+    scenario: S7-1
+  test_s03_story_and_svg.py::OneReadingOfTheStory::test_a_local_check_stays_inside_this_ticket:
+    group: A
+    clauses:
+    - A2
+    - F1
+    stage: S7
+    capability: 稿件解析｜四处入口同一结论
+    guard: 检查时去读别的单或工程源码
+    entry: story-describe.mjs、story-tool.mjs、story-validate.mjs、story-cli check
+    consequence: 范围外目标不读字节，列为未核
+    legal_variant: 本单内的缺件照常报
+    status: 有效
+    scenario: S7-1
+  test_s03_story_and_svg.py::OneReadingOfTheStory::test_an_unsafe_picture_stops_the_whole_write:
+    group: B
+    clauses:
+    - B3
+    - B6
+    stage: S7
+    capability: 稿件解析｜四处入口同一结论
+    guard: 混合复制里有坏 SVG，好图已写入
+    entry: story-describe.mjs、story-tool.mjs、story-validate.mjs、story-cli check
+    consequence: 整次不写
+    legal_variant: 修好后同一命令成功
+    status: 有效
+    scenario: S7-1
+  test_s03_story_and_svg.py::OneReadingOfTheStory::test_figures_sources_and_views_are_located_one_by_one:
+    group: B
+    clauses:
+    - B3
+    - A4
+    - G4
+    stage: S7
+    capability: 稿件解析｜四处入口同一结论
+    guard: 图源换了版仍用旧图，或签入后变化仍沿用
+    entry: story-describe.mjs、story-tool.mjs、story-validate.mjs、story-cli check
+    consequence: 逐图定位到图源与查看件；漂移即停
+    legal_variant: 少交图源是缺证，不判错
+    status: 有效
+    scenario: S7-1
+  test_s03_story_and_svg.py::OneReadingOfTheStory::test_parsing_reads_only_signed_files_and_declared_code:
+    group: G
+    clauses:
+    - G4
+    - G3
+    stage: S7
+    capability: 稿件解析｜四处入口同一结论
+    guard: 解析读了没签入的文件，或用了没声明的代码
+    entry: story-describe.mjs、story-tool.mjs、story-validate.mjs、story-cli check
+    consequence: 监视到的读取都在签入与声明范围内
+    legal_variant: 没参与解析的章节合同不列
+    status: 有效
+    scenario: S7-1
+  test_s03_story_and_svg.py::OneReadingOfTheStory::test_the_same_defects_are_seen_at_all_four_places:
+    group: B
+    clauses:
+    - B3
+    - B6
+    - G3
+    stage: S7
+    capability: 稿件解析｜四处入口同一结论
+    guard: 坏图、断链在一处报、另一处放过
+    entry: story-describe.mjs、story-tool.mjs、story-validate.mjs、story-cli check
+    consequence: 作者自查、收件解析、末稿检查、本地检查问题一致
+    legal_variant: 文字里的 once = 1 不当成事件
+    status: 有效
+    scenario: S7-1
+  test_s03_story_and_svg.py::OneReadingOfTheStory::test_the_users_own_words_decide_which_pictures_must_be_looked_at:
+    group: B
+    clauses:
+    - B3
+    - C2
+    stage: S7
+    capability: 稿件解析｜四处入口同一结论
+    guard: 用户点名要看的图没进清单，撤回后仍要求
+    entry: story-describe.mjs、story-tool.mjs、story-validate.mjs、story-cli check
+    consequence: 按原话逐图给要求；没有该图种时报缺口
+    legal_variant: 撤回一张不影响其他
+    status: 有效
+    scenario: S7-1
+  test_s04_review_and_publish.py::NativePublication::test_s13_standalone_archive_follows_what_this_request_requires:
+    group: F
+    clauses:
+    - F1
+    - F2
+    - B8
+    - F3
+    stage: S11
+    capability: 独立归档｜照本单要求
+    guard: 未审稿被发出，或审后改过仍照发
+    entry: story-cli publish --archive
+    consequence: 要求独审时核当前这一版；远端变了就停；逐件读回
+    legal_variant: 不要求独审的稿照常归档；多余旧图不传不挡
+    status: 有效
+    scenario: S11-1
+  test_s04_review_and_publish.py::Feedback::test_feedback_transfers_original_message:
+    group: F
+    clauses:
+    - F5
+    stage: S0
+    capability: 使用问题反馈｜交接
+    guard: 没发送却说已收到，或必须给单号
+    entry: story-cli feedback
+    consequence: 原话与 Skill 位置原样交接；模拟结果写明是模拟
+    legal_variant: 没有反馈 Skill 时说未配置
+    status: 有效
+    scenario: S0-5
+  test_s06_update_and_usage.py::Update::test_a_candidate_written_from_changed_material_never_reaches_the_draft:
+    group: E
+    clauses:
+    - E1
+    - E2
+    - A3
+    stage: S10
+    capability: 更新已有稿｜归属、材料与撤回
+    guard: 材料换了仍合入旧候选，只换图也没发现
+    entry: story-cli inputs / update
+    consequence: 写入前拦下，现稿不动
+    legal_variant: 只改措辞的一轮不看材料
+    status: 有效
+    scenario: S10-1
+  test_s06_update_and_usage.py::Update::test_a_shown_picture_brings_the_files_it_is_made_of:
+    group: A
+    clauses:
+    - A4
+    - E1
+    stage: S10
+    capability: 更新已有稿｜归属、材料与撤回
+    guard: 展示图到了，它引用的数据文件没到
+    entry: story-cli inputs / update
+    consequence: 图和依赖一起进入本轮材料
+    legal_variant: 没有依赖的图照常
+    status: 有效
+    scenario: S10-1
+  ? test_s06_update_and_usage.py::Update::test_first_update_compares_with_what_was_delivered_and_later_ones_with_what_was_handled
+  : group: E
+    clauses:
+    - E1
+    - E2
+    stage: S10
+    capability: 更新已有稿｜归属、材料与撤回
+    guard: 第一次更新没有基线，或开轮后导入的件被算作处理过
+    entry: story-cli inputs / update
+    consequence: 第一次比交付时，以后比处理过的
+    legal_variant: 润色轮中导入的件留到下一轮
+    status: 有效
+    scenario: S10-1
+  test_s06_update_and_usage.py::Update::test_legacy_records_and_returned_drafts_are_compared_without_guessing:
+    group: E
+    clauses:
+    - E2
+    - C4
+    stage: S10
+    capability: 更新已有稿｜归属、材料与撤回
+    guard: 旧记录缺引用图时猜没有，自己的稿传回来当新意见
+    entry: story-cli inputs / update
+    consequence: 缺就说缺；原样传回不算新意见
+    legal_variant: 新到的评审回稿算一次
+    status: 有效
+    scenario: S10-1
+  test_s06_update_and_usage.py::Update::test_one_sentence_changed_does_not_force_the_whole_old_draft_renumbered:
+    group: E
+    clauses:
+    - E3
+    - B6
+    stage: S10
+    capability: 更新已有稿｜归属、材料与撤回
+    guard: 只改一句话却被旧稿的老问题挡住
+    entry: story-cli inputs / update
+    consequence: 旧问题列出但不拦；这一轮新造成的写入前拦下
+    legal_variant: 旧稿原本整组无号
+    status: 有效
+    scenario: S10-1
+  test_s06_update_and_usage.py::Update::test_only_bytes_the_script_wrote_count_as_ours:
+    group: E
+    clauses:
+    - E6
+    - C2
+    stage: S10
+    capability: 更新已有稿｜归属、材料与撤回
+    guard: 别人放的同样字节被算成本轮所有，撤回时删掉
+    entry: story-cli inputs / update
+    consequence: 只登记有写入证据的；别人先换过就整次不写
+    legal_variant: 重入不重写
+    status: 有效
+    scenario: S10-1
+  test_s06_update_and_usage.py::Update::test_publication_policy_covers_every_scale_and_intent:
+    group: B
+    clauses:
+    - B7
+    - F1
+    stage: S10
+    capability: 更新已有稿｜归属、材料与撤回
+    guard: 某种规模或意图没有成文结论
+    entry: story-cli inputs / update
+    consequence: 逐格给出义务与理由
+    legal_variant: 用户主动要稿时免写单也可写
+    status: 有效
+    scenario: S10-1
+  test_s06_update_and_usage.py::Update::test_undo_takes_back_only_the_paragraph_this_round_wrote:
+    group: E
+    clauses:
+    - E6
+    - C2
+    stage: S10
+    capability: 更新已有稿｜归属、材料与撤回
+    guard: 撤回把后来别人改的也退掉
+    entry: story-cli inputs / update
+    consequence: 只退本轮写的段，冲突处保留现场
+    legal_variant: 没有可退的如实说明
+    status: 有效
+    scenario: S10-1
+  test_s06_update_and_usage.py::Update::test_who_owns_the_draft_decides_where_it_is_edited:
+    group: E
+    clauses:
+    - E4
+    - E6
+    - C2
+    stage: S10
+    capability: 更新已有稿｜归属、材料与撤回
+    guard: 在办或查不清归属时改了现稿
+    entry: story-cli inputs / update
+    consequence: 在办的交回原请求；查不清只备候选
+    legal_variant: 没有请求管着或已办完的稿可连续润色；从没写过这份稿的免稿请求不算
+    status: 有效
+    scenario: S10-1
+  ? test_s07_observer_and_harness_chain.py::S01ObserverBriefAndAttributionTests::test_observer_repeats_only_what_the_host_answered_and_freezes_the_replies
+  : group: G
+    clauses:
+    - G2
+    - G4
+    - G3
+    stage: S13
+    capability: 观察端｜只转述宿主回件
+    guard: 由归档成功或插件自报反推已审，或读私有状态文件
+    entry: observe_target.mjs、end_target.py、measure_run.py
+    consequence: 各项结论逐条来自回件，回件原文随结果冻结
+    legal_variant: 读口缺失一律未知
+    status: 有效
+    scenario: S13-1
+  test_s08_archive_operations.py::WhatGoesUp::test_a_proven_empty_reference_set_sends_the_named_files_and_asks_no_link_proof:
+    group: F
+    clauses:
+    - F2
+    stage: S11
+    capability: 归档｜应传清单
+    guard: 正文没引用附件时硬造链接证明
+    entry: archive-story.mjs、story-cli publish
+    consequence: 只传点名件
+    legal_variant: 已证空引用才免证明，未知不免
+    status: 有效
+    scenario: S11-1
+  test_s08_archive_operations.py::WhatGoesUp::test_everything_listed_arrives_and_leftovers_neither_travel_nor_block:
+    group: F
+    clauses:
+    - F2
+    stage: S11
+    capability: 归档｜应传清单
+    guard: 清单外旧件被传上去或挡住整单
+    entry: archive-story.mjs、story-cli publish
+    consequence: 清单内逐件读回一致，旧件不动
+    legal_variant: 平台已是这一版时不再写
+    status: 有效
+    scenario: S11-1
+  test_s08_archive_operations.py::WhatGoesUp::test_files_named_for_this_upload_only_count_once:
+    group: F
+    clauses:
+    - F1
+    - F2
+    stage: S11
+    capability: 归档｜应传清单
+    guard: 同一张图因多种用途传几次，或下次自动再传
+    entry: archive-story.mjs、story-cli publish
+    consequence: 只传一次，用途合并；下次不带就不传
+    legal_variant: 读原件字节，不靠副本
+    status: 有效
+    scenario: S11-1
+  test_s08_archive_operations.py::WhatGoesUp::test_only_a_formally_received_version_goes_up:
+    group: F
+    clauses:
+    - F1
+    - B7
+    stage: S11
+    capability: 归档｜应传清单
+    guard: 没有正式收件就补造请求，或签收后改过仍照发
+    entry: archive-story.mjs、story-cli publish
+    consequence: 停下说明；两版分别说清
+    legal_variant: 不要求独审的收件照常传
+    status: 有效
+    scenario: S11-1
+  test_s08_archive_operations.py::WhatGoesUp::test_the_channel_must_be_switched_on_and_the_sheet_says_how:
+    group: F
+    clauses:
+    - F1
+    - G1
+    stage: S11
+    capability: 归档｜应传清单
+    guard: 渠道没启用时失败却不说怎么办
+    entry: archive-story.mjs、story-cli publish
+    consequence: 给出启用命令，未写入
+    legal_variant: 启用后同一命令继续
+    status: 有效
+    scenario: S11-1
+  test_s08_archive_operations.py::WhatGoesUp::test_what_may_not_travel_is_refused_before_anything_is_sent:
+    group: F
+    clauses:
+    - F1
+    - F2
+    stage: S11
+    capability: 归档｜应传清单
+    guard: 仅本地图换个名字传了出去
+    entry: archive-story.mjs、story-cli publish
+    consequence: 发送前拒绝，写入次数为零
+    legal_variant: 正式图照常
+    status: 有效
+    scenario: S11-1
+  test_s08_archive_operations.py::SamePlaceTwoWriters::test_a_blank_page_with_a_version_can_be_written_first:
+    group: F
+    clauses:
+    - F2
+    stage: S11
+    capability: 归档｜同一目标的并发与覆盖
+    guard: 空白页有版本却被当成冲突
+    entry: archive-story.mjs、story-cli publish
+    consequence: 按该版本条件写
+    legal_variant: 无版本信息时按未知
+    status: 有效
+    scenario: S11-3
+  ? test_s08_archive_operations.py::SamePlaceTwoWriters::test_a_managed_conflict_cannot_be_sidestepped_by_the_standalone_command
+  : group: F
+    clauses:
+    - F3
+    - F1
+    stage: S11
+    capability: 归档｜同一目标的并发与覆盖
+    guard: 改走独立命令绕过受管待办
+    entry: archive-story.mjs、story-cli publish
+    consequence: 拒绝并指回原请求
+    legal_variant: 宿主回来核时说得清没有发出
+    status: 有效
+    scenario: S11-3
+  test_s08_archive_operations.py::SamePlaceTwoWriters::test_a_managed_overwrite_needs_the_confirmation_itself:
+    group: F
+    clauses:
+    - F3
+    - F1
+    stage: S11
+    capability: 归档｜同一目标的并发与覆盖
+    guard: 受管入口没有收到覆盖确认就写
+    entry: archive-story.mjs、story-cli publish
+    consequence: 没有确认停在冲突
+    legal_variant: 宿主交来确认后另起操作
+    status: 有效
+    scenario: S11-3
+  ? test_s08_archive_operations.py::SamePlaceTwoWriters::test_a_settled_conflict_is_replaced_only_after_the_user_confirms_this_exact_version
+  : group: F
+    clauses:
+    - F3
+    - F1
+    stage: S11
+    capability: 归档｜同一目标的并发与覆盖
+    guard: 基线恰好等于第三方那一版就当用户同意覆盖
+    entry: archive-story.mjs、story-cli publish
+    consequence: 只有确认了确切版本才另起一次
+    legal_variant: 确认后不再被旧操作挡住
+    status: 有效
+    scenario: S11-3
+  test_s08_archive_operations.py::SamePlaceTwoWriters::test_an_unsettled_write_from_another_request_stops_both_entrances:
+    group: F
+    clauses:
+    - F3
+    stage: S11
+    capability: 归档｜同一目标的并发与覆盖
+    guard: 别人的结果没核清就接着写
+    entry: archive-story.mjs、story-cli publish
+    consequence: 两个入口都停并点名那次操作
+    legal_variant: 核清后可继续
+    status: 有效
+    scenario: S11-3
+  test_s08_archive_operations.py::SamePlaceTwoWriters::test_two_writers_with_the_same_old_version_do_not_both_win:
+    group: F
+    clauses:
+    - F3
+    stage: S11
+    capability: 归档｜同一目标的并发与覆盖
+    guard: 两方拿同一旧版本都写成功
+    entry: archive-story.mjs、story-cli publish
+    consequence: 条件写拦下后一次，先写的保留
+    legal_variant: 没有竞争时照常
+    status: 有效
+    scenario: S11-3
+  test_s08_archive_operations.py::SamePlaceTwoWriters::test_unknown_is_never_treated_as_empty:
+    group: F
+    clauses:
+    - F3
+    stage: S11
+    capability: 归档｜同一目标的并发与覆盖
+    guard: 读不到就当没有，直接创建
+    entry: archive-story.mjs、story-cli publish
+    consequence: 四种情形分开办，未知不写
+    legal_variant: 明确不存在时可首次创建
+    status: 有效
+    scenario: S11-3
+  test_s08_archive_operations.py::SamePlaceTwoWriters::test_without_conditional_write_nothing_existing_is_touched:
+    group: F
+    clauses:
+    - F3
+    stage: S11
+    capability: 归档｜同一目标的并发与覆盖
+    guard: 平台没有条件写仍覆盖已有内容
+    entry: archive-story.mjs、story-cli publish
+    consequence: 写入次数为零并说明
+    legal_variant: 只有可靠原子创建时可首次创建
+    status: 有效
+    scenario: S11-3
+  test_s08_archive_operations.py::HalfWritten::test_a_change_beside_our_files_stops_the_rest:
+    group: F
+    clauses:
+    - F3
+    stage: S11
+    capability: 归档｜中断后的核实与续写
+    guard: 平台多了别人的件仍续写
+    entry: archive-story.mjs、story-cli publish
+    consequence: 剩下的不补
+    legal_variant: 没有外来变化时续完
+    status: 有效
+    scenario: S11-3
+  test_s08_archive_operations.py::HalfWritten::test_a_missing_channel_script_is_named_and_the_old_operation_stays:
+    group: F
+    clauses:
+    - F3
+    - H4
+    stage: S11
+    capability: 归档｜中断后的核实与续写
+    guard: 渠道脚本丢了就丢掉旧操作
+    entry: archive-story.mjs、story-cli publish
+    consequence: 点名缺件，旧记录保留
+    legal_variant: 补回后接着核
+    status: 有效
+    scenario: S11-3
+  test_s08_archive_operations.py::HalfWritten::test_a_real_permission_failure_and_a_failed_backup_write_nothing:
+    group: F
+    clauses:
+    - F3
+    - F4
+    stage: S11
+    capability: 归档｜中断后的核实与续写
+    guard: 备份失败仍覆盖
+    entry: archive-story.mjs、story-cli publish
+    consequence: 零写入
+    legal_variant: 权限恢复后重办
+    status: 有效
+    scenario: S11-3
+  test_s08_archive_operations.py::HalfWritten::test_a_refusal_says_why_and_a_rejected_first_file_counts_as_not_written:
+    group: F
+    clauses:
+    - F3
+    - G1
+    stage: S11
+    capability: 归档｜中断后的核实与续写
+    guard: 被平台退回的第一件记成已发或不明
+    entry: archive-story.mjs、story-cli publish
+    consequence: 记为没写并转述原因
+    legal_variant: 一件没发过的旧操作换基线后可首写
+    status: 有效
+    scenario: S11-3
+  test_s08_archive_operations.py::HalfWritten::test_an_old_operation_is_judged_by_the_references_it_kept:
+    group: F
+    clauses:
+    - F3
+    - G4
+    stage: S11
+    capability: 归档｜中断后的核实与续写
+    guard: 用现在的正文判断旧操作
+    entry: archive-story.mjs、story-cli publish
+    consequence: 按当时留下的引用核
+    legal_variant: 正文后来多图不影响旧操作
+    status: 有效
+    scenario: S11-3
+  test_s08_archive_operations.py::HalfWritten::test_five_steps_four_writes_one_backup:
+    group: F
+    clauses:
+    - F3
+    stage: S11
+    capability: 归档｜中断后的核实与续写
+    guard: 丢回执后整单重发
+    entry: archive-story.mjs、story-cli publish
+    consequence: 先核再只补没发的，写入 4 次、备份一份
+    legal_variant: 能读到平台时当场核清
+    status: 有效
+    scenario: S11-3
+  test_s08_archive_operations.py::HalfWritten::test_no_record_is_not_proof_that_nothing_was_sent:
+    group: F
+    clauses:
+    - F3
+    - G4
+    stage: S11
+    capability: 归档｜中断后的核实与续写
+    guard: 查不到记录就当没发过
+    entry: archive-story.mjs、story-cli publish
+    consequence: 按不清楚处理
+    legal_variant: 平台读回可以证明
+    status: 有效
+    scenario: S11-3
+  test_s08_archive_operations.py::HalfWritten::test_someone_else_changing_a_sent_file_is_a_conflict_not_an_unknown:
+    group: F
+    clauses:
+    - F3
+    stage: S11
+    capability: 归档｜中断后的核实与续写
+    guard: 已证实被人改过却报成不清楚
+    entry: archive-story.mjs、story-cli publish
+    consequence: 报版本冲突
+    legal_variant: 没读到时才是未知
+    status: 有效
+    scenario: S11-3
+  test_s08_archive_operations.py::HalfWritten::test_the_standalone_command_walks_the_same_two_steps:
+    group: F
+    clauses:
+    - F3
+    stage: S11
+    capability: 归档｜中断后的核实与续写
+    guard: 独立命令续写不先核
+    entry: archive-story.mjs、story-cli publish
+    consequence: 与受管入口同样先核后补
+    legal_variant: 没有未完成项时直接说明
+    status: 有效
+    scenario: S11-3
+  ? test_s08_archive_operations.py::PuttingItBack::test_a_declined_restore_is_remembered_and_an_already_restored_page_is_only_read
+  : group: F
+    clauses:
+    - F4
+    - G2
+    stage: S11
+    capability: 归档恢复｜平台正文
+    guard: 拒绝恢复后反复再问，或重复写
+    entry: story-cli publish --restore
+    consequence: 记住决定；已是目标时只读
+    legal_variant: 用户改主意可重新要求
+    status: 有效
+    scenario: S11-2
+  test_s08_archive_operations.py::PuttingItBack::test_a_missing_backup_is_not_replaced_by_the_local_draft:
+    group: F
+    clauses:
+    - F4
+    - G4
+    stage: S11
+    capability: 归档恢复｜平台正文
+    guard: 备份没了就拿本地稿顶替
+    entry: story-cli publish --restore
+    consequence: 停下说明
+    legal_variant: 备份补回后可恢复
+    status: 有效
+    scenario: S11-2
+  test_s08_archive_operations.py::PuttingItBack::test_restore_brings_back_the_body_and_reports_figures_that_no_longer_match:
+    group: F
+    clauses:
+    - F4
+    stage: S11
+    capability: 归档恢复｜平台正文
+    guard: 恢复后图文对不上却不说
+    entry: story-cli publish --restore
+    consequence: 正文恢复，附件不动并指出不匹配
+    legal_variant: 恢复后再归档不算别人改的
+    status: 有效
+    scenario: S11-2
+  ? test_s08_archive_operations.py::PuttingItBack::test_several_archives_ask_which_one_and_a_foreign_version_is_backed_up_first
+  : group: F
+    clauses:
+    - F4
+    - F3
+    stage: S11
+    capability: 归档恢复｜平台正文
+    guard: 多次归档时猜一次，或直接盖掉第三方版本
+    entry: story-cli publish --restore
+    consequence: 让用户选；覆盖前先备份那一版
+    legal_variant: 只有一次时直接办
+    status: 有效
+    scenario: S11-2
+  test_s08_archive_operations.py::PuttingItBack::test_the_sheet_keeps_the_old_operation_and_the_current_draft_apart:
+    group: F
+    clauses:
+    - F2
+    - G2
+    stage: S11
+    capability: 归档恢复｜平台正文
+    guard: 把当前稿的状态说成旧操作的状态
+    entry: story-cli publish --restore
+    consequence: 状态单分两栏
+    legal_variant: 两者相同时也分别写明
+    status: 有效
+    scenario: S11-2
+  test_s08_archive_operations.py::KnowingOurOwnDraft::test_the_body_we_delivered_comes_back_as_a_return_not_as_material:
+    group: A
+    clauses:
+    - A3
+    - C4
+    stage: S11
+    capability: 取材｜认得自己归档过的稿
+    guard: 自己归档的稿被当成上游新需求
+    entry: fetch-source.mjs、story-cli init
+    consequence: 作为回稿单列
+    legal_variant: 写到一半也算发出过；真正的上游正文照常
+    status: 有效
+    scenario: S11-3
+  test_s08_archive_operations.py::SharedArithmetic::test_a_part_is_judged_by_what_was_read_this_time:
+    group: F
+    clauses:
+    - F3
+    - G4
+    stage: S11
+    capability: 归档｜与宿主约定的算法
+    guard: 以前的读回顶替本次观察
+    entry: publish-core.mjs
+    consequence: 全部情形逐格相等，没读到就是没读到
+    legal_variant: 本次读到才可改判
+    status: 有效
+    scenario: S11-3
+  test_s08_archive_operations.py::SharedArithmetic::test_both_sides_compute_the_same_operation_id_and_scope:
+    group: G
+    clauses:
+    - G4
+    - F3
+    stage: S11
+    capability: 归档｜与宿主约定的算法
+    guard: 双方算出的操作编号或整组摘要不同
+    entry: publish-core.mjs
+    consequence: 固定样本逐值相等
+    legal_variant: 空目标另有样本
+    status: 有效
+    scenario: S11-3
+  test_usage.py::WriteProtection::test_a_direct_edit_is_recorded_only_from_what_the_host_accepted:
+    group: I
+    clauses:
+    - I2
+    - I7
+    stage: S12
+    capability: 使用记录｜只认宿主事实
+    guard: 手拼 JSON 或日志记成一次工作，换个查法记两次
+    entry: usage.mjs
+    consequence: 同一次只记一条；查不清不记并写明范围
+    legal_variant: 再改一次才是第二条
+    status: 有效
+    scenario: S12-2
+  test_usage.py::WriteProtection::test_paths_come_only_from_a_unit_the_host_recognises:
+    group: I
+    clauses:
+    - I1
+    - I7
+    stage: S12
+    capability: 使用记录｜只认宿主事实
+    guard: 宿主不认的单位也被记账
+    entry: usage.mjs
+    consequence: 拒绝并不写
+    legal_variant: 正式单位照常
+    status: 有效
+    scenario: S12-2
+  test_usage.py::WriteProtection::test_the_ledger_adds_up_exactly_what_the_host_reported:
+    group: I
+    clauses:
+    - I3
+    - I6
+    stage: S12
+    capability: 使用记录｜只认宿主事实
+    guard: 时间重复相加或缺项用预期值补上
+    entry: usage.mjs
+    consequence: 与测试侧另算的合计相等，缺项列为未核
+    legal_variant: 先直办后转入运行只算一次
+    status: 有效
+    scenario: S12-2
+  test_usage_entries.py::StoryCommandsRecordUse::test_a_signed_story_is_settled_once_per_accepted_call:
+    group: I
+    clauses:
+    - I2
+    - I3
+    - I4
+    stage: S12
+    capability: 使用记录｜成文结算
+    guard: 成文与独审漏记、重记或改了需求身份
+    entry: story-cli usage 收口
+    consequence: 各记一次，身份沿用旧时刻
+    legal_variant: 只交预览时账本不动
+    status: 有效
+    scenario: S12-1
+  test_verify_entry.py::RegisteredNodesMustExist::test_a_renamed_method_stops_the_entry_instead_of_quietly_dropping_out:
+    group: T
+    clauses:
+    - G3
+    - G4
+    stage: X4
+    capability: 验证入口｜登记的节点
+    guard: 用例改名后登记没跟上，专项或排除悄悄落空
+    entry: verify.py
+    consequence: 报错停下并点名
+    legal_variant: 登记准确时照常
+    status: 有效
+    scenario: X4-3
+  test_verify_entry.py::FixedHostRepliesStayApart::test_they_are_counted_apart_and_never_assembled:
+    group: T
+    clauses:
+    - G4
+    - G3
+    stage: X4
+    capability: 验证入口｜固定回件单列
+    guard: 靠固定回件通过的用例算成真实接入
+    entry: verify.py、run_multi_case 装配
+    consequence: 单独计数；模板里有固定读口就不装配
+    legal_variant: 真实宿主自带读口时照常装配
+    status: 有效
+    scenario: X4-4
+  test_s04_review_and_publish.py::NativePublication::test_a_knowledge_change_goes_to_the_reader_first_once_the_sources_are_narrowed:
+    group: D
+    clauses:
+    - D1
+    - B8
+    stage: S8
+    capability: 独立审读｜知识变化先由原读者判断
+    guard: 改一条无关规约就重派作者，或没签入的件被当成依据
+    entry: 宿主 deliverDesignPublication、adapters/hooks/story-policy.mjs
+    consequence: 出处收窄后无关变化只重判一次；命中条款变化由读者退回再改；没登记的件不算依据
+    legal_variant: 全量出处下任何变化都回作者
+    status: 有效
+    scenario: S8-1
+  ? test_adapt_ownership.py::OnlyKnowledgeChangesReopenAdaptation::test_what_gets_recorded_is_the_version_the_reviewer_actually_read
+  : group: H
+    clauses:
+    - H4
+    - D9
+    stage: S0
+    capability: 安装适配与目标所有权
+    guard: 审完以后企业或项目知识换了版，仍拿旧报告登记新版
+    entry: adapt-scan.mjs --status / --mark-adapted
+    consequence: 旧报告判过期，清单一个字节不动
+    legal_variant: 审后没有变化时照常登记
+    status: 有效
+    scenario: S0-3
+  ? test_adapt_ownership.py::OnlyKnowledgeChangesReopenAdaptation::test_a_project_without_enterprise_knowledge_registers_without_naming_one
+  : group: H
+    clauses:
+    - H4
+    - D9
+    stage: S0
+    capability: 安装适配与目标所有权
+    guard: 没有企业知识的工程被要求写企业摘要，永远登记不了
+    entry: adapt-scan.mjs --mark-adapted
+    consequence: 基础包下可以完成适配
+    legal_variant: 完整包缺企业清单仍按损坏处理
+    status: 有效
+    scenario: S0-3
+  test_cu_knowledge_chain.py::DesignEvidence::test_s03_only_public_queries_are_exported_and_knowledge_faults_are_told_apart:
+    group: D
+    clauses:
+    - D4
+    - D8
+    - G4
+    stage: S5
+    capability: 知识清单异常对照与宿主接点只读
+    guard: 接点多出加载宿主内部模块的口子，或一份坏知识让其余全部消失
+    entry: hooks/shared/framework-access.mjs、knowledge-task.mjs
+    consequence: 坏件点名，完好的照常列出
+    legal_variant: 停用的件单列，不算损坏
+    status: 有效
+    scenario: S5-7
+  test_multi_case_cli.py::S07NeutralObservationAndUserChoiceTests::test_s01_the_real_host_read_knows_the_run_it_received:
+    group: G
+    clauses:
+    - G2
+    - G4
+    stage: S9
+    capability: 原单身份和只读投影
+    guard: 真实读口认不出刚受理的运行
+    entry: goal-mode-entry、run_case.closure_facts
+    consequence: 认得运行、报告未完成
+    legal_variant: 被测 Framework 没有公开读口时单列等待
+    status: 有效
+    scenario: S9-1
+  ? test_multi_scenario_cases.py::Batch1RolePreflightAndRuntimeCacheTests::test_7_2_an_unready_role_stops_the_start_before_anything_is_cleaned
+  : group: G
+    clauses:
+    - G1
+    - G4
+    stage: X2
+    capability: 角色预检阻断清理前启动
+    guard: 角色没就绪就清了临时现场或建了套件
+    entry: run_multi_case command_start
+    consequence: 停在清理之前
+    legal_variant: 角色就绪时照常建套件
+    status: 有效
+    scenario: X2-3
+  test_s02_materials_and_blueprint.py::OneInventoryServesEveryEntry::test_a_correction_nobody_asked_for_reaches_the_designer:
+    group: C
+    clauses:
+    - C2
+    - C3
+    - A3
+    stage: S1
+    capability: 材料盘点｜主动更正与重新取材
+    guard: 用户主动改选不生效，或选用变了仍拿旧批次继续设计
+    entry: story-cli import --basis statement、fetch-source.mjs
+    consequence: 只改原话点到的件，重取以后设计者手里才是新选用
+    legal_variant: 没逐件引原话、宿主核不上时保留原选择
+    status: 有效
+    scenario: S1-3
+  test_s02_materials_and_blueprint.py::OneInventoryServesEveryEntry::test_a_new_version_waits_for_its_own_answer:
+    group: C
+    clauses:
+    - C2
+    - A3
+    stage: S1
+    capability: 材料盘点｜直放稿、补件与选用
+    guard: 确认的是甲，同一路径换成乙后乙顶着旧确认进了工程稿
+    entry: story-cli import / status
+    consequence: 甲乙都待定，重新给出确认入口
+    legal_variant: 没换过的件照常导入
+    status: 有效
+    scenario: S1-3
+  ? test_s02_materials_and_blueprint.py::OneInventoryServesEveryEntry::test_a_word_about_one_file_leaves_the_other_choices_at_their_version
+  : group: C
+    clauses:
+    - C2
+    - C3
+    stage: S1
+    capability: 材料盘点｜直放稿、补件与选用
+    guard: 只说到一件，其余件顺带换成了没人确认过的新版
+    entry: story-cli import
+    consequence: 没点到的件停在原来确认的那一版
+    legal_variant: 点到的件按这句话改
+    status: 有效
+    scenario: S1-3
+  test_s03_story_and_svg.py::StoryDraft::test_the_local_check_reports_without_touching_the_draft:
+    group: B
+    clauses:
+    - B1
+    - B7
+    stage: S7
+    capability: 成文与视图
+    guard: 本地检查改了稿，或把结构通过说成已审
+    entry: story-cli check 与 end_target
+    consequence: 只报问题，稿件与目录不变
+    legal_variant: 结构完好时如实报通过、审读另列
+    status: 有效
+    scenario: S7-1
+  test_s03_story_and_svg.py::OneReadingOfTheStory::test_a_finished_draft_received_on_its_originals_needs_no_invented_numbers:
+    group: B
+    clauses:
+    - B1
+    - B7
+    - G4
+    stage: S7
+    capability: 已有稿按业务原件核收
+    guard: 没有正式设计就造编号，或把没有编号说成依据充分
+    entry: hooks/blueprint/story-validate.mjs
+    consequence: 稿件照查，说明没有编号可核
+    legal_variant: 本该有正式设计而没签入的仍报缺证
+    status: 有效
+    scenario: S7-1
+  test_s06_update_and_usage.py::Update::test_a_correction_after_opening_stops_the_round_even_when_nothing_on_disk_moved:
+    group: E
+    clauses:
+    - E4
+    - C2
+    stage: S10
+    capability: 更新已有稿｜归属、材料与撤回
+    guard: 开轮以后用户更正过选择，旧候选仍合入
+    entry: story-cli update --action apply
+    consequence: 拦下并给出重新导入的办法，新一轮按更正后的选择开
+    legal_variant: 更正与本轮无关时照常合入
+    status: 有效
+    scenario: S10-1
+  test_s06_update_and_usage.py::Update::test_undo_asks_who_owns_the_draft_before_it_writes:
+    group: E
+    clauses:
+    - E6
+    - E4
+    stage: S10
+    capability: 更新已有稿｜归属、材料与撤回
+    guard: 稿件已归受管任务，旧轮次的撤回盖掉它
+    entry: story-cli update --action restore
+    consequence: 一件不写，列出原本要撤的件
+    legal_variant: 请求办完以后原编号照样能撤
+    status: 有效
+    scenario: S10-1
+  test_s08_archive_operations.py::WhatGoesUp::test_a_body_the_channel_changed_without_attachments_is_not_sent:
+    group: F
+    clauses:
+    - F1
+    - F2
+    stage: S11
+    capability: 归档｜应传清单
+    guard: 正文没有附件，渠道改写了它却照样上传
+    entry: archive-story.mjs、story-cli publish
+    consequence: 上传前停下
+    legal_variant: 渠道原样写入时照传
+    status: 有效
+    scenario: S11-1
+  test_s08_archive_operations.py::WhatGoesUp::test_a_provider_may_ask_for_link_proof_even_when_nothing_is_cited:
+    group: F
+    clauses:
+    - F2
+    stage: S11
+    capability: 归档｜应传清单
+    guard: 提供方明确要链接证明，却因为引用为空自行免掉
+    entry: archive-story.mjs、story-cli publish
+    consequence: 拿得出空引用证明才算成
+    legal_variant: 没有要求时已证空引用照旧免证
+    status: 有效
+    scenario: S11-1
+  test_s08_archive_operations.py::ReadsStayInsideTheReceipt::test_each_entry_opens_only_what_the_request_lists:
+    group: F
+    clauses:
+    - F1
+    - G4
+    - E6
+    stage: S11
+    capability: 受管稿的读取范围
+    guard: 正文或 SVG 的链接把读取带出这张请求列出的件
+    entry: story-cli check / update / publish
+    consequence: 范围外不打开、只报没有核；范围内缺件报错
+    legal_variant: 没有原请求的本地稿照常按本单读
+    status: 有效
+    scenario: S11-1
+  test_s08_archive_operations.py::WhoseReceipt::test_a_locally_received_draft_goes_to_the_one_target_the_user_named:
+    group: F
+    clauses:
+    - F1
+    - F3
+    stage: S11
+    capability: 归档｜收件资格与目标
+    guard: 本地核收、没有外部单的稿被误拒，或按目录名猜目标
+    entry: archive-story.mjs、story-cli publish
+    consequence: 只传到这次授权点明的那张单
+    legal_variant: 原请求已有外部单时必须一致
+    status: 有效
+    scenario: S11-1
+  test_s08_archive_operations.py::WhoseReceipt::test_a_locally_received_draft_that_no_longer_holds_stays_home:
+    group: F
+    clauses:
+    - F1
+    - B7
+    stage: S11
+    capability: 归档｜收件资格与目标
+    guard: 核收以后正文、审读或提供方不对，仍然上传
+    entry: archive-story.mjs、story-cli publish
+    consequence: 零上传并说明缺哪一项
+    legal_variant: 全部相符才上传
+    status: 有效
+    scenario: S11-1
+  test_s08_archive_operations.py::WhoseReceipt::test_a_managed_archive_accepts_a_basis_made_of_business_sources:
+    group: F
+    clauses:
+    - F1
+    stage: S11
+    capability: 归档｜收件资格与目标
+    guard: 依据是业务原件的正式稿被当成坏载荷
+    entry: archive-story.mjs
+    consequence: 照常归档
+    legal_variant: 不认识的依据种类仍拒
+    status: 有效
+    scenario: S11-1
+  test_s08_archive_operations.py::WhoseReceipt::test_a_missing_channel_script_shows_up_before_anyone_tries:
+    group: F
+    clauses:
+    - F3
+    - G1
+    stage: S11
+    capability: 归档｜收件资格与目标
+    guard: 查询说可以传，动手才发现渠道脚本不在
+    entry: story-cli publish --status
+    consequence: 查询就点明缺渠道脚本
+    legal_variant: 脚本齐全时照常给出命令
+    status: 有效
+    scenario: S11-1
+  test_s08_archive_operations.py::WhoseReceipt::test_only_the_same_provider_and_target_can_hold_this_upload_back:
+    group: F
+    clauses:
+    - F3
+    stage: S11
+    capability: 归档｜同目标未决操作
+    guard: 别家或别的单的未决操作挡住这次，或同目标的旧操作被漏掉
+    entry: archive-story.mjs、story-cli publish
+    consequence: 只有同提供方同目标的未决操作拦得住
+    legal_variant: 无关请求不影响
+    status: 有效
+    scenario: S11-3
+  test_s08_archive_operations.py::WhoseReceipt::test_the_same_number_from_another_provider_cannot_lend_its_receipt:
+    group: F
+    clauses:
+    - F1
+    - F3
+    stage: S11
+    capability: 归档｜收件资格与目标
+    guard: 另一家提供方同名单号的收件被借来上传
+    entry: archive-story.mjs、story-cli publish
+    consequence: 拒绝并说明不是本插件的单
+    legal_variant: 同提供方同单照常
+    status: 有效
+    scenario: S11-1
+  test_s08_archive_operations.py::SamePlaceTwoWriters::test_a_page_changed_between_two_files_stops_the_rest:
+    group: F
+    clauses:
+    - F3
+    stage: S11
+    capability: 归档｜并发与版本
+    guard: 传完一件后平台被别人改过，剩下的继续盖上去
+    entry: archive-story.mjs、story-cli publish
+    consequence: 停在当前件，其余不写
+    legal_variant: 没人改过时逐件写完
+    status: 有效
+    scenario: S11-3
+  test_s08_archive_operations.py::SamePlaceTwoWriters::test_an_overwrite_permission_covers_one_exact_version_only:
+    group: F
+    clauses:
+    - F3
+    - F1
+    stage: S11
+    capability: 归档｜覆盖确认
+    guard: 笼统的同意或对旧版的同意被拿来覆盖新版
+    entry: archive-story.mjs、story-cli publish
+    consequence: 只覆盖用户看过的那一版，再变就停
+    legal_variant: 确认的正是现版时一次写成
+    status: 有效
+    scenario: S11-3
+  test_s08_archive_operations.py::SamePlaceTwoWriters::test_the_version_counts_even_when_the_bytes_are_the_same:
+    group: F
+    clauses:
+    - F3
+    stage: S11
+    capability: 归档｜并发与版本
+    guard: 内容相同但版本已经前进，被当成没人动过
+    entry: archive-story.mjs、story-cli publish
+    consequence: 按版本冲突停下
+    legal_variant: 旧记录没有版本号时才只比内容
+    status: 有效
+    scenario: S11-3
+  test_s08_archive_operations.py::HalfWritten::test_finishing_the_rest_needs_the_same_standing_as_the_first_write:
+    group: F
+    clauses:
+    - F3
+    - F1
+    stage: S11
+    capability: 归档｜续写剩余件
+    guard: 写了一半以后渠道关闭、审读失效或稿件变过，仍补传
+    entry: archive-story.mjs、story-cli publish
+    consequence: 剩余件不写，说明原因
+    legal_variant: 资格恢复后只补剩下的件
+    status: 有效
+    scenario: S11-3
+  test_s08_archive_operations.py::PuttingItBack::test_a_closed_channel_stops_a_restore_but_a_changed_draft_does_not:
+    group: F
+    clauses:
+    - F4
+    stage: S11
+    capability: 恢复远端正文
+    guard: 渠道关着也写远端，或本地稿变过就不让恢复
+    entry: story-cli publish --restore
+    consequence: 渠道关闭零写入
+    legal_variant: 本地稿是否变过不影响恢复远端
+    status: 有效
+    scenario: S11-2
+  test_usage.py::WriteProtection::test_s14_the_usage_entry_can_be_turned_off_alone:
     group: I
     clauses:
     - I1
     - I2
-    - I8
-    stage: S12
-    capability: 移除无消费者 computeRequestTargetFingerprint 与工作单元 review 建议归属修正
-    guard: 残留无效原生指纹回算、附带字符串建议的唯一核验被误判 unattributed 或同结果多次调用被乱归属
-    entry: framework-access.mjs extractWorkUnitAcceptedActivities + Maison work-unit-completion.ts parseQualityReview
-    upstream: 隔离消费仓与三路核验原件（无建议/含字符串与降级建议/双调用同结果）
-    consequence: computeRequestTargetFingerprint 已撤除，单次含建议核验唯一归属，双调用同结果保留 unattributed 与 timing_gap
-    legal_variant: 单次无建议核验仍唯一归属到对应 invoke_id
+    stage: S14
+    capability: 项目入口绑定
+    guard: 停用使用记录入口连带关掉更新或工程知识
+    entry: extension.ts disable usage-entry
+    consequence: 只停这一个入口
+    legal_variant: 其余入口照常调度
     status: 有效
-    timing: 快
-    parallel_risk: 无
-    note: 2.0.10 返修 2 S07 对照（内部依赖边界）
-    scenario: S12-1
+    scenario: S14-1
+  test_usage.py::WriteProtection::test_s14_hand_written_figures_are_refused_and_versions_are_read_one_by_one:
+    group: I
+    clauses:
+    - I2
+    - I7
+    stage: S14
+    capability: 用量不接受手填与独立版本解析
+    guard: 手工写入耗时或提交人，或一处配置坏了清空另一处版本
+    entry: story-cli usage --finalize 与 readEnvironmentVersions
+    consequence: 拒绝手填，零写入；能读的版本照记
+    legal_variant: 两处都完好时都记
+    status: 有效
+    scenario: S14-1
+  ? test_verifier_chain_in_workspace.py::AFormalRunInstallsOnlyTheCommittedCandidate::test_a_package_the_demo_never_committed_is_not_installed
+  : group: T
+    clauses:
+    - G4
+    stage: X4
+    capability: 版本与装配
+    guard: 正式运行卸掉已提交的安装，再装当前开发源并只和自己比
+    entry: run_multi_case.install_dev_source
+    consequence: 不是同一份交付内容就停在卸载之前
+    legal_variant: 项目知识不同不妨碍；离线开发源单列
+    status: 有效
+    scenario: X4-1
+  ? test_s02_materials_and_blueprint.py::OneInventoryServesEveryEntry::test_a_ticket_is_the_same_whether_named_by_number_or_by_its_folder
+  : group: C
+    clauses:
+    - C2
+    - A1
+    stage: S1
+    capability: 材料盘点｜原交互属于哪张单
+    guard: 原请求记的是单目录或收件箱时被当成别的单，或同名目录被当成本单
+    entry: story-cli import、fetch-source.mjs
+    consequence: 单号、单目录、收件箱认成同一张，核话时原样带回宿主的定位
+    legal_variant: 更深路径、别处同名目录、别的提供方仍不算
+    status: 有效
+    scenario: S1-3
+  test_s02_materials_and_blueprint.py::OneInventoryServesEveryEntry::test_pictures_are_told_apart_by_where_they_sit:
+    group: A
+    clauses:
+    - A2
+    - A3
+    - C2
+    stage: S1
+    capability: 材料盘点｜随附图的位置与版本
+    guard: 两张图对调、同名换图或丢图后仍算已确认
+    entry: story-cli import / status、fetch-source.mjs
+    consequence: 盘点、取材、送达一致报有变化，重新给确认入口
+    legal_variant: 换回原样后恢复原确认
+    status: 有效
+    scenario: S1-3
+  ? test_s02_materials_and_blueprint.py::OneInventoryServesEveryEntry::test_the_designer_holds_a_piece_only_when_its_own_file_is_there
+  : group: A
+    clauses:
+    - A2
+    - A5
+    - D1
+    stage: S1
+    capability: 取材批次｜逐件送达
+    guard: 批次少一份文件或文件被改过，仍报已送达
+    entry: fetch-source.mjs、story-cli status
+    consequence: 按来源和位置逐件核，点名没送到的件
+    legal_variant: 内容相同的两份各在其位时算送到
+    status: 有效
+    scenario: S1-3
+  test_s06_update_and_usage.py::Update::test_another_round_with_the_same_materials_does_not_vouch_for_this_one:
+    group: E
+    clauses:
+    - E4
+    - C2
+    stage: S10
+    capability: 更新已有稿｜归属、材料与撤回
+    guard: 别的委托恰好选了同样的件，替已被更正的那句话作数
+    entry: story-cli update --action apply
+    consequence: 旧候选拦下，现稿不动
+    legal_variant: 本轮自己的确认仍有效时照常合入
+    status: 有效
+    scenario: S10-1
+  test_s08_archive_operations.py::ReadsStayInsideTheReceipt::test_an_unsettled_owner_never_widens_what_is_read:
+    group: F
+    clauses:
+    - F1
+    - G4
+    - E6
+    stage: S11
+    capability: 受管稿的读取范围
+    guard: 几张请求都管着这份稿或索引读不了时，退回按目录去读
+    entry: story-cli check / update / publish
+    consequence: 只读本轮目标，说明没核什么、怎样恢复，零写入
+    legal_variant: 宿主明确答复没有请求管着时按本单读
+    status: 有效
+    scenario: S11-1
+  test_s08_archive_operations.py::WhoseReceipt::test_a_folder_names_the_ticket_only_when_it_is_the_tickets_own:
+    group: F
+    clauses:
+    - F1
+    - C2
+    stage: S11
+    capability: 归档｜收件属于哪张单
+    guard: 原请求记单目录时收件不认，或别的目录被当成本单
+    entry: story-cli publish
+    consequence: 单目录和收件箱认成本单，归档目标仍须写平台单号
+    legal_variant: 更深路径和同名目录不认
+    status: 有效
+    scenario: S11-1
+  test_s08_archive_operations.py::SamePlaceTwoWriters::test_a_group_nobody_proved_elsewhere_holds_the_target_too:
+    group: F
+    clauses:
+    - F3
+    stage: S11
+    capability: 归档｜同目标未决操作
+    guard: 另一输出目录的旧操作逐件写成、整组没核清，被当成办完
+    entry: archive-story.mjs、story-cli publish
+    consequence: 换目录、换入口、确认覆盖都过不去
+    legal_variant: 证明补上后放行
+    status: 有效
+    scenario: S11-3
+  test_s08_archive_operations.py::WholeOperation::test_managed_with_nothing_cited_is_finished_by_checking_again:
+    group: F
+    clauses:
+    - F2
+    - F3
+    stage: S11
+    capability: 归档｜整组核清
+    guard: 逐件成功、整组没核清时待办提前消失
+    entry: archive-story.mjs、story-cli publish
+    consequence: 原操作一直是待办，补核后才办完，零重写
+    legal_variant: 受管入口、正文没有引用
+    status: 有效
+    scenario: S11-3
+  ? test_s08_archive_operations.py::WholeOperation::test_managed_with_a_cited_file_is_finished_when_the_same_version_is_confirmed
+  : group: F
+    clauses:
+    - F2
+    - F3
+    stage: S11
+    capability: 归档｜整组核清
+    guard: 缺引用证明时，对同一版再确认一次覆盖就越过旧账
+    entry: archive-story.mjs、story-cli publish
+    consequence: 先补核原操作，不新发
+    legal_variant: 受管入口、正文引用附件
+    status: 有效
+    scenario: S11-3
+  ? test_s08_archive_operations.py::WholeOperation::test_standalone_with_nothing_cited_is_finished_when_the_same_version_is_confirmed
+  : group: F
+    clauses:
+    - F2
+    - F3
+    stage: S11
+    capability: 归档｜整组核清
+    guard: 独立入口拿覆盖确认绕过没核清的旧操作
+    entry: archive-story.mjs、story-cli publish
+    consequence: 先补核原操作，不新发
+    legal_variant: 独立入口、正文没有引用
+    status: 有效
+    scenario: S11-3
+  test_s08_archive_operations.py::WholeOperation::test_standalone_with_a_cited_file_is_finished_by_checking_again:
+    group: F
+    clauses:
+    - F2
+    - F3
+    stage: S11
+    capability: 归档｜整组核清
+    guard: 引用证明没拿到，查询却说已办完
+    entry: archive-story.mjs、story-cli publish
+    consequence: 状态和补核都报还差哪一项证明
+    legal_variant: 独立入口、正文引用附件
+    status: 有效
+    scenario: S11-3
+  test_s08_archive_operations.py::WholeOperation::test_an_upload_an_older_channel_finished_stays_finished:
+    group: F
+    clauses:
+    - F3
+    - F4
+    stage: S11
+    capability: 归档｜整组核清
+    guard: 早先渠道已办完的记录被重开成待办
+    entry: archive-story.mjs、story-cli publish
+    consequence: 照当时结论保留，也不冒充已核的基线
+    legal_variant: 新渠道登记过引用范围的仍须整组核清
+    status: 有效
+    scenario: S11-3
+  test_s08_archive_operations.py::WholeOperation::test_taking_back_the_very_upload_does_not_wait_for_its_link_proof:
+    group: F
+    clauses:
+    - F4
+    stage: S11
+    capability: 恢复远端正文
+    guard: 要撤回的正是这一次，却被它自己缺的链接证明挡住
+    entry: story-cli publish --restore
+    consequence: 各件结果清楚时可以撤回
+    legal_variant: 平台上是什么都不知道时仍不撤
+    status: 有效
+    scenario: S11-2
+  ? test_figure_view.py::ExistingFigures::test_changing_a_live_figure_asks_who_owns_the_draft_first
+  : group: B
+    clauses:
+    - B6
+    - E4
+    - E6
+    stage: S7
+    capability: 图的损坏、失鲜与阅读态
+    guard: 原请求在办或查不清时，看图入口仍能改现稿，或把现稿、别处的文件当候选传入
+    entry: story-cli view
+    consequence: 交回原请求或停下，现稿零改动；假候选拒绝
+    legal_variant: 已开过的那一轮候选照常切换，现稿不变
+    status: 有效
+    scenario: S7-2
+  ? test_s02_materials_and_blueprint.py::OneInventoryServesEveryEntry::test_the_draft_may_land_elsewhere_while_the_materials_stay
+  : group: C
+    clauses:
+    - C1
+    - C2
+    - A1
+    stage: S1
+    capability: 材料盘点｜材料与稿件分开放
+    guard: 稿件换了交付位置，已选的材料就看不见，重问一遍并另写一份选用记录
+    entry: story-cli status / import / update、fetch-source.mjs
+    consequence: 各入口沿用单目录里同一份选用，新摘要能续办；稿在别处时指明怎样找到
+    legal_variant: 稿件就放在单目录时结果相同
+    status: 有效
+    scenario: S1-3
+  ? test_s08_archive_operations.py::ReadsStayInsideTheReceipt::test_an_earlier_round_does_not_lend_its_files_to_this_request
+  : group: F
+    clauses:
+    - F1
+    - G4
+    - E6
+    stage: S11
+    capability: 受管稿的读取范围
+    guard: 以前更新写过的件被当成这次请求可读
+    entry: story-cli check / view / update / publish
+    consequence: 只读这次签入的件和本轮目标，其余报没有核
+    legal_variant: 以前写过、这次也签入的件照常读
+    status: 有效
+    scenario: S11-1
+  ? test_s08_archive_operations.py::WholeOperation::test_checking_an_old_unfinished_upload_does_not_finish_it
+  : group: F
+    clauses:
+    - F2
+    - F3
+    stage: S11
+    capability: 归档｜整组核清
+    guard: 没登记引用范围、当时没办完的旧操作，核过一次就变成已完成
+    entry: story-cli publish
+    consequence: 核多少次都仍是待办，不给下一次覆盖当基线
+    legal_variant: 留有备份的可以先恢复
+    status: 有效
+    scenario: S11-3
+  ? test_s08_archive_operations.py::WholeOperation::test_checking_an_old_finished_upload_neither_reopens_it_nor_supplies_a_baseline
+  : group: F
+    clauses:
+    - F2
+    - F3
+    stage: S11
+    capability: 归档｜整组核清
+    guard: 当时已办完的旧操作被重开，或核过一次就当成用户看过平台现版
+    entry: story-cli publish
+    consequence: 仍算办完并说明链接这次没核；再传新稿先问平台现版
+    legal_variant: 当时写过 completed_at 的旧记录
+    status: 有效
+    scenario: S11-3
+  ? test_s08_archive_operations.py::WholeOperation::test_the_request_that_kept_the_references_can_still_finish_an_old_upload
+  : group: F
+    clauses:
+    - F2
+    - F3
+    stage: S11
+    capability: 归档｜整组核清
+    guard: 原请求记得引用范围，旧操作仍永远停在待办
+    entry: archive-story.mjs
+    consequence: 范围登记进原操作，证明齐了才办完，零重写
+    legal_variant: 只核原操作
+    status: 有效
+    scenario: S11-3
+  test_s08_archive_operations.py::HalfWritten::test_a_file_taken_off_the_formal_list_is_not_sent_by_the_rest:
+    group: F
+    clauses:
+    - F1
+    - F3
+    stage: S11
+    capability: 归档｜续写剩余件
+    guard: 已从正式附件撤下、换版、改用途或换了点名原件的件经续写仍被上传，或后来新加的件被漏掉
+    entry: archive-story.mjs、story-cli publish
+    consequence: 剩余件不写，说明哪件变了
+    legal_variant: 清单恢复后只补剩下的件，旧结果始终可核并说明与现在差在哪里
+    status: 有效
+    scenario: S11-3
+  ? test_s08_archive_operations.py::HalfWritten::test_the_host_list_during_its_own_pending_upload_does_not_vouch_for_the_draft
+  : group: F
+    clauses:
+    - F1
+    - F3
+    stage: S11
+    capability: 归档｜续写剩余件
+    guard: 待办期间宿主交回的原操作附件清单，被当成现稿仍需要这些件的证明
+    entry: archive-story.mjs、story-cli publish
+    consequence: 按现稿的正式资源核增减，不补传
+    legal_variant: 现稿仍带着同一版，或只多了本地用的图时照常补传
+    status: 有效
+    scenario: S11-3
+  test_s08_archive_operations.py::HalfWritten::test_a_file_named_only_for_that_upload_is_still_finished:
+    group: F
+    clauses:
+    - F1
+    - F3
+    stage: S11
+    capability: 归档｜续写剩余件
+    guard: 临时点名的件不在正式清单里，续写时被误拦
+    entry: archive-story.mjs、story-cli publish
+    consequence: 按点名时的原件核后补传，同一件只传一次
+    legal_variant: 又正式又点名的件仍按正式清单核
+    status: 有效
+    scenario: S11-3
+  ? test_s08_archive_operations.py::WholeOperation::test_a_channel_that_writes_the_finish_time_while_checking_finishes_nothing
+  : group: F
+    clauses:
+    - F2
+    - F3
+    stage: S11
+    capability: 归档｜整组核清
+    guard: 渠道核旧操作时违规写了完成时间，当次报错，之后的进程却当它早已办完，换稿确认版本后写平台
+    entry: archive-story.mjs、story-cli publish
+    consequence: 磁盘上不留完成标记，两个入口反复核、换稿、确认覆盖都仍是待办，平台零新增写入
+    legal_variant: 原请求给出引用范围后照常收口，有备份的获准后照常恢复
+    status: 有效
+    scenario: S11-3
+  test_s08_archive_operations.py::StillTheSameSet::test_an_upload_of_our_own_is_compared_both_ways:
+    group: F
+    clauses:
+    - F2
+    - F3
+    stage: S11
+    capability: 归档｜与现在是不是同一组
+    guard: 正式附件撤下、换版、改用途或名称、换点名原件、新加，或清单读不到，状态仍说现在这一组已送到
+    entry: story-cli publish --status、--recover-only、end_target
+    consequence: 三处同一个结论，写明差在哪里；查询不写文件、不访问平台
+    legal_variant: 没有变化，或改回原样时是同一组；原操作始终可核
+    status: 有效
+    scenario: S11-3
+  test_s08_archive_operations.py::StillTheSameSet::test_an_upload_the_host_asked_for_is_compared_both_ways:
+    group: F
+    clauses:
+    - F2
+    - F3
+    stage: S11
+    capability: 归档｜与现在是不是同一组
+    guard: 受管归档只核附件齐不齐，撤下或改用途看不出来
+    entry: story-cli publish --status、end_target
+    consequence: 与独立归档同一个判断
+    legal_variant: 没有变化，或改回原样时是同一组
+    status: 有效
+    scenario: S11-3
+  test_s08_archive_operations.py::StillTheSameSet::test_a_file_named_for_one_upload_counts_only_when_it_is_named_again:
+    group: F
+    clauses:
+    - F2
+    - F3
+    stage: S11
+    capability: 归档｜与现在是不是同一组
+    guard: 这次临时点名的件还没传，状态仍说已送到；或传过以后变成以后每次的义务，本地那份改了删了就误拦续更
+    entry: story-cli publish --status --attachments
+    consequence: 没传过就写明是哪一件，传过后点不点它都是同一组
+    legal_variant: 点名的件字节又变了，要重新传
+    status: 有效
+    scenario: S11-3
+  ? test_s08_archive_operations.py::StillTheSameSet::test_sending_the_present_set_again_is_remembered_even_when_nothing_has_to_be_written
+  : group: F
+    clauses:
+    - F2
+    - F3
+    stage: S11
+    capability: 归档｜与现在是不是同一组
+    guard: 字节都在平台上就沿用另一组的旧记录，状态说不准；改了用途又改回来，拿更早那次报成功，再查却还是中间那次
+    entry: story-cli publish
+    consequence: 甲、乙、甲各记一次，每次再查都对得上，平台零新增写入，备份不重造、可恢复的仍只有一次
+    legal_variant: 现在的有效结果就是这一组时沿用
+    status: 有效
+    scenario: S11-3
+  test_s08_archive_operations.py::StillTheSameSet::test_a_later_upload_from_another_draft_is_not_the_present_set:
+    group: F
+    clauses:
+    - F2
+    - F3
+    stage: S11
+    capability: 归档｜与现在是不是同一组
+    guard: 同一张单后来由另一份稿写过，仍把以前那次说成平台现状
+    entry: story-cli publish --status
+    consequence: 不再说已送到
+    legal_variant: 无
+    status: 有效
+    scenario: S11-3
+  test_s08_archive_operations.py::StillTheSameSet::test_a_named_original_that_no_longer_matches_is_not_delivered:
+    group: F
+    clauses:
+    - F2
+    - F3
+    - G2
+    stage: S11
+    capability: 归档｜与现在是不是同一组
+    guard: 点名原件换了或删了，副本和平台没动，状态仍说已送到，续更照样投出；渠道一关就看不出差异
+    entry: story-cli publish --status、--recover-only、end_target、run_multi_case gate_phase_ready 与 resume-update
+    consequence: 各入口同一个结论，续更零投递；原操作仍核得清
+    legal_variant: 原件换回就恢复；只关渠道、只撤写入条件时仍算已送到
+    status: 有效
+    scenario: S11-3
+  test_s08_archive_operations.py::StillTheSameSet::test_naming_files_that_cannot_be_read_is_never_reported_as_delivered:
+    group: F
+    clauses:
+    - F2
+    - F3
+    stage: S11
+    capability: 归档｜与现在是不是同一组
+    guard: 点名清单读不出或混着一条不成立，只按读到的那部分判成已送到，还给出只含一部分的核对摘要
+    entry: story-cli publish --status --attachments、--recover-only、--archive
+    consequence: 没成立的每一条都写明，不给摘要，不上传
+    legal_variant: 不带点名时照原来的判断
+    status: 有效
+    scenario: S11-3
+  test_s08_archive_operations.py::StillTheSameSet::test_a_design_review_that_fell_behind_the_design_is_not_the_present_set:
+    group: F
+    clauses:
+    - F2
+    - F3
+    stage: S11
+    capability: 归档｜与现在是不是同一组
+    guard: 设计换了版，平台上还是旧的设计评审附件，状态仍说已送到
+    entry: story-cli publish --status、--recover-only、end_target
+    consequence: 写明不是同一版
+    legal_variant: 设计没换版时是同一组
+    status: 有效
+    scenario: S11-3
+  test_s08_archive_operations.py::StillTheSameSet::test_going_back_to_an_earlier_draft_is_written_again:
+    group: F
+    clauses:
+    - F2
+    - F3
+    stage: S11
+    capability: 归档｜与现在是不是同一组
+    guard: 正文或附件真的换过再换回来，拿从前那次顶替，平台其实已是另一版；平台被别人改过也看不出
+    entry: story-cli publish --archive
+    consequence: 换几次写几次，最初的备份还在；别人改过报冲突
+    legal_variant: 现在的有效结果没变时照常复用
+    status: 有效
+    scenario: S11-3
+  test_s08_archive_operations.py::SamePlaceTwoWriters::test_the_same_bytes_from_another_request_are_recorded_as_its_own:
+    group: F
+    clauses:
+    - F2
+    - F3
+    - G2
+    stage: S11
+    capability: 归档｜同一目标的并发与覆盖
+    guard: 另一张请求刚写过同样的字节，这张请求拿它的操作号报成功，自己名下没有记录，再查又说没送到
+    entry: story-cli publish 按回件参数归档，另起进程再查
+    consequence: 记录和操作号都是自己的，平台不多写，原来那次仍查得到、备份仍能恢复
+    legal_variant: 同一张请求再归档一次照常复用
+    status: 有效
+    scenario: S11-3
+  test_s08_archive_operations.py::SamePlaceTwoWriters::test_the_host_asking_for_the_second_request_records_it_too:
+    group: F
+    clauses:
+    - F2
+    - F3
+    stage: S11
+    capability: 归档｜同一目标的并发与覆盖
+    guard: 受管入口借用另一张请求的归档结果
+    entry: archive-story.mjs、story-cli publish --status
+    consequence: 记录归本张请求，平台不多写
+    legal_variant: 无
+    status: 有效
+    scenario: S11-3
+  test_s08_archive_operations.py::SamePlaceTwoWriters::test_two_requests_kept_in_one_folder_do_not_lend_each_other_results:
+    group: F
+    clauses:
+    - F2
+    - F3
+    stage: S11
+    capability: 归档｜同一目标的并发与覆盖
+    guard: 两张请求的记录放在同一个目录，内容相同就拿对方的结果
+    entry: story-cli publish
+    consequence: 状态写明那次归档是哪张请求的；另行归档后是自己的，平台不多写
+    legal_variant: 旧记录没写是哪张请求时照原来的判断
+    status: 有效
+    scenario: S11-3
+  ? test_s08_archive_operations.py::SamePlaceTwoWriters::test_matching_bytes_do_not_stand_in_for_the_second_requests_own_conditions
+  : group: F
+    clauses:
+    - F2
+    - F3
+    stage: S11
+    capability: 归档｜同一目标的并发与覆盖
+    guard: 平台字节恰好相同，就放过缺收件、提供方不符、目标不符、没审或未了结的旧账
+    entry: story-cli publish --archive、--status
+    consequence: 各报各的原因，不留归档记录，平台不多写
+    legal_variant: 无
+    status: 有效
+    scenario: S11-3
+  test_s08_archive_operations.py::StillTheSameSet::test_a_confirmed_new_version_with_the_same_bytes_is_recorded_once:
+    group: F
+    clauses:
+    - F2
+    - F3
+    stage: S11
+    capability: 归档｜与现在是不是同一组
+    guard: 平台字节没变、版本号变了，确认以后仍沿用旧版本的记录，以后每次都要用户再确认一遍
+    entry: story-cli publish --archive --confirm-remote
+    consequence: 不重发，另记一次新版本，下次照常复用
+    legal_variant: 没确认时报冲突，不写
+    status: 有效
+    scenario: S11-3
+  ? test_s08_archive_operations.py::SamePlaceTwoWriters::test_a_draft_whose_ticket_has_no_folder_yet_does_not_pick_up_someone_elses_record
+  : group: F
+    clauses:
+    - F2
+    - F3
+    stage: S11
+    capability: 归档｜同一目标的并发与覆盖
+    guard: 目标单自己的目录还没建，就拿别处那次归档当成这份稿的结果
+    entry: story-cli publish --status，按回件参数归档
+    consequence: 归档前说没有记录，归档后记在目标单目录，平台不多写
+    legal_variant: 没指明是哪张请求时，仍列出这张单最后一次归档供查
+    status: 有效
+    scenario: S11-3
+  ? test_s08_archive_operations.py::SamePlaceTwoWriters::test_another_requests_unfinished_upload_is_neither_finished_nor_forgotten
+  : group: F
+    clauses:
+    - F1
+    - F2
+    - F3
+    - G2
+    stage: S11
+    capability: 归档｜同一目标的并发与覆盖
+    guard: 按请求乙查到请求甲的待办，照回件往下做就传了甲缺的件；指明乙又给甲的归档号，核旧给出补写命令或直接补成
+    entry: story-cli publish --status、--archive、--recover-only、--resume-paths，逐步跟随 next_args
+    consequence: 同根跨根都不多写一件，说明是哪张请求；明确回到甲才只补那一件
+    legal_variant: 甲办完以后乙按自己的清单另行归档
+    status: 有效
+    scenario: S11-3
+  test_s08_archive_operations.py::SamePlaceTwoWriters::test_a_status_without_a_named_request_names_the_owner_all_the_way:
+    group: F
+    clauses:
+    - F2
+    - F3
+    stage: S11
+    capability: 归档｜同一目标的并发与覆盖
+    guard: 没指明请求时，后续命令不写是替哪张请求办，接着做就换了身份
+    entry: story-cli publish --status、--recover-only
+    consequence: 每一步都带原请求；自动选定的是另一张请求时不给下一步
+    legal_variant: 归档号能唯一定位时照常单独核
+    status: 有效
+    scenario: S11-3
+  test_s08_archive_operations.py::SamePlaceTwoWriters::test_an_unfinished_upload_with_no_known_owner_is_only_checked:
+    group: F
+    clauses:
+    - F2
+    - F3
+    stage: S11
+    capability: 归档｜同一目标的并发与覆盖
+    guard: 旧记录没写归属，就拿当前请求顶替去补写，或当作没有待办
+    entry: story-cli publish --status、--recover-only、--resume-paths
+    consequence: 待办和记录都在，只能核，不给补写命令
+    legal_variant: 无
+    status: 有效
+    scenario: S11-3
+  ? test_s08_archive_operations.py::SamePlaceTwoWriters::test_an_unfinished_upload_under_another_provider_does_not_hold_this_one
+  : group: F
+    clauses:
+    - F2
+    - F3
+    stage: S11
+    capability: 归档｜同一目标的并发与覆盖
+    guard: 别的提供方的同号单没办完，把这张单也挡住
+    entry: story-cli publish --status
+    consequence: 不算同一目标，互不妨碍
+    legal_variant: 无
+    status: 有效
+    scenario: S11-3
+  test_s08_archive_operations.py::SameNumberAnotherUse::test_a_use_changed_and_changed_back_is_the_one_on_record_each_time:
+    group: F
+    clauses:
+    - F2
+    - F3
+    - G2
+    stage: S11
+    capability: 归档｜操作编号相同而用途不同
+    guard: 用途改了又改回，动作报成功而登记仍是旧用途，再查对不上，续更过不去
+    entry: archive-story.mjs、story-cli publish --status、end_target、run_multi_case gate_phase_ready
+    consequence: 每次再查都对得上，平台始终四次写入，每次用途各留一份，最初备份能恢复
+    legal_variant: 编号随基线变和始终不变两种都走
+    status: 有效
+    scenario: S11-3
+  test_s08_archive_operations.py::SameNumberAnotherUse::test_what_makes_it_another_use_and_what_does_not:
+    group: F
+    clauses:
+    - F2
+    - F3
+    stage: S11
+    capability: 归档｜操作编号相同而用途不同
+    guard: 角色、说明或点名原件变了仍当同一次；只换依据引用或完全没变却另记一次
+    entry: archive-story.mjs
+    consequence: 前者另记且不重发，后者不另记，新旧依据都留着
+    legal_variant: 引用清单说得和正文不一样时照旧拒绝
+    status: 有效
+    scenario: S11-3
+  test_s08_archive_operations.py::SameNumberAnotherUse::test_a_raised_proof_requirement_holds_until_it_is_registered_and_proven:
+    group: F
+    clauses:
+    - F2
+    - F3
+    stage: S11
+    capability: 归档｜操作编号相同而用途不同
+    guard: 正式要求从不要证明变成要，没登记没核清就说已送到、放行续更；只核时替它签收；拿不到证明也算完成
+    entry: archive-story.mjs
+    consequence: 没核清以前现状、只核和续更都不放行，一件不重发；给的位置上是另一次的回执时不改写
+    legal_variant: 渠道后来给得出证明时只核就收口
+    status: 有效
+    scenario: S11-3
+  test_s08_archive_operations.py::SameNumberAnotherUse::test_every_change_of_the_proof_requirement_gets_its_own_registration:
+    group: F
+    clauses:
+    - F2
+    - F3
+    stage: S11
+    capability: 归档｜操作编号相同而用途不同
+    guard: 证明要求降低时拿更严的旧登记顶替；渠道转换带来的证明义务盖住了请求自己的要求
+    entry: archive-story.mjs
+    consequence: 不要、要、不要各登记一条，编号同一个，旧回执字节不变，平台不多写
+    legal_variant: 同样的要求再办、只换依据引用都不另记
+    status: 有效
+    scenario: S11-3
+  test_s08_archive_operations.py::SameNumberAnotherUse::test_a_changed_proof_requirement_is_not_mixed_into_an_unfinished_upload:
+    group: F
+    clauses:
+    - F2
+    - F3
+    stage: S11
+    capability: 归档｜操作编号相同而用途不同
+    guard: 还差一件时改了证明要求，先把缺件传上去，再把三件都报成没写
+    entry: archive-story.mjs
+    consequence: 发送以前停下，已写成的照实报，缺件没上平台
+    legal_variant: 按原来的要求续写只补那一件，之后为新要求另记一次
+    status: 有效
+    scenario: S11-3
+  test_s08_archive_operations.py::SameNumberAnotherUse::test_a_record_that_never_kept_the_request_s_own_requirement:
+    group: F
+    clauses:
+    - F2
+    - F3
+    stage: S11
+    capability: 归档｜操作编号相同而用途不同
+    guard: 旧记录只有合计的证明要求，说不准也拿来判定变过，或者说得准也不比
+    entry: archive-story.mjs
+    consequence: 说得准就照它比，渠道转换过正文的不判定变过
+    legal_variant: 合计与现在的要求一样时照样算已送到
+    status: 有效
+    scenario: S11-3
+  test_s08_archive_operations.py::SameNumberAnotherUse::test_checking_the_old_upload_never_signs_for_a_new_use:
+    group: F
+    clauses:
+    - F2
+    - F3
+    stage: S11
+    capability: 归档｜操作编号相同而用途不同
+    guard: 只核旧操作却替新用途签收或改了登记
+    entry: archive-story.mjs，recover_only
+    consequence: 返回没有登记，记录和回执不变，平台零写入
+    legal_variant: 用途与登记相同时照常成功并补回执
+    status: 有效
+    scenario: S11-3
+  test_s08_archive_operations.py::SameNumberAnotherUse::test_a_new_use_is_not_mixed_into_an_unfinished_upload:
+    group: F
+    clauses:
+    - F2
+    - F3
+    stage: S11
+    capability: 归档｜操作编号相同而用途不同
+    guard: 旧操作还差一件，新用途借补写混进去
+    entry: archive-story.mjs，新办、只核、续写
+    consequence: 一件都不多写；先按原用途补完，再另记新用途
+    legal_variant: 没重说引用清单时照原登记补
+    status: 有效
+    scenario: S11-3
+  test_s08_archive_operations.py::SameNumberAnotherUse::test_a_registration_cut_short_is_picked_up_where_it_stopped:
+    group: F
+    clauses:
+    - F2
+    - F3
+    - G2
+    stage: S11
+    capability: 归档｜操作编号相同而用途不同
+    guard: 登记新用途断在半路，凭旧回执说已完成，或重发、多记一份
+    entry: archive-story.mjs，四个断点后另起进程重入
+    consequence: 登记过的核清收口，没登记的重新派发，写入和备份都不增加
+    legal_variant: 回执没写出来时补上
+    status: 有效
+    scenario: S11-3
+  test_s08_archive_operations.py::SameNumberAnotherUse::test_a_new_use_still_needs_everything_a_new_upload_needs:
+    group: F
+    clauses:
+    - F2
+    - F3
+    stage: S11
+    capability: 归档｜操作编号相同而用途不同
+    guard: 把换用途当成覆盖许可，或跳过审读和启用
+    entry: archive-story.mjs
+    consequence: 各报各的原因，平台上别人的内容不动
+    legal_variant: 用途没变的重入不受影响；首次是确认覆盖的，换用途不再带那份许可
+    status: 有效
+    scenario: S11-3

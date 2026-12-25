@@ -1,10 +1,9 @@
 /**
  * dirs.js — 目录路径常量与路径函数，所有命令共用。
  *
- * 工程根：命令行带 `--project-root <abs>` 时用它；不带时从本文件上溯查找 `framework.config.json`，
- * 找不到时直接报错（退出按旧目录层级上溯三级猜根的回退）。
+ * 工程根：命令行带 `--project-root <abs>` 时用它。不带时从本文件上溯查找 `framework.config.json`，找不到就报错，不按目录层级猜。
  *
- * 需求系统内容的备份在需求目录 `.backups/cloud/`：归档覆盖系统正文前从系统取下的那一版，restore 按归档记下的路径从这里取。
+ * 需求系统内容的备份在需求目录 `.backups/cloud/`：归档覆盖系统正文前从系统取下的那一版，恢复按归档记下的路径从这里取。
  */
 'use strict';
 const fs = require('node:fs');

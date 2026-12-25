@@ -18,6 +18,7 @@ from unittest import mock
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "test" / "scripts"))
 import verify  # noqa: E402
+from ext_workspace import AWAITING_HOST, HOST_READS_PUBLICLY  # noqa: E402
 
 
 class TheHandbackRunsInLanes(unittest.TestCase):
@@ -27,6 +28,7 @@ class TheHandbackRunsInLanes(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         return mock.patch.object(verify, "REPO", Path(tmp.name))
 
+    @unittest.skipUnless(HOST_READS_PUBLICLY, AWAITING_HOST)
     def test_the_parent_prepares_once_hands_the_paths_down_and_clears_them(self) -> None:
         """交回：父进程真实装一次模板与安装包，路径经环境变量交给三条通道的每一步，全部跑完后由父进程清掉，并落 summary.json。
 
@@ -387,6 +389,43 @@ class TheHandbackRunsInLanes(unittest.TestCase):
                 self.assertEqual((87, "output/verify/20261212-054808-handback/summary.json"), verify._latest_full_denominator())
 
 
+class RegisteredNodesMustExist(unittest.TestCase):
+    def test_a_renamed_method_stops_the_entry_instead_of_quietly_dropping_out(self):
+        with mock.patch.object(verify, "REPO", Path("别处")):  # 日志落在别处时，节点仍到本仓的测试里核
+            verify.full_steps()
+            verify.assembly_steps()
+        for name, value, build in (("SECOND_REBUILD", verify.SECOND_REBUILD + "X", verify.assembly_steps),
+                                   ("HEAVY_CHAINS", (verify.HEAVY_CHAINS[0], verify.HEAVY_CHAINS[1] + "_old"), verify.full_steps),
+                                   ("HEAVY_CHAINS", ("test/tests/test_gone.py::Gone",), lambda: verify.full_steps(complete=True))):
+            with self.subTest(value=value), mock.patch.object(verify, name, value), self.assertRaisesRegex(SystemExit, "登记的测试节点不存在"):
+                build()
+
+
+class FixedHostRepliesStayApart(unittest.TestCase):
+    def test_they_are_counted_apart_and_never_assembled(self):
+        """靠固定回件通过的用例单独计数；模板里的宿主读口是固定回件就不装配。"""
+        import subprocess
+        import run_multi_case
+        from ext_workspace import use_host_replies
+        with tempfile.TemporaryDirectory() as td:
+            dump = Path(td) / "timing.json"
+            subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "test/tests/test_usage.py", "-k", "adds_up_exactly"],
+                           cwd=REPO, env={**os.environ, "STORY_TEST_TIMING_JSON": str(dump)}, check=True, capture_output=True)
+            hosts = json.loads(dump.read_text(encoding="utf-8"))["hosts"]
+            self.assertEqual({"fixture": 1}, hosts)
+            side = {"scenario": "affected", "ok": True, "wall_seconds": 1, "steps": [{"name": "affected", "status": "passed", "hosts": hosts}]}
+            for name in "ab":
+                (Path(td) / name).mkdir()
+                (Path(td) / name / "summary.json").write_text(json.dumps({**side, "run_id": name}), encoding="utf-8")
+            text = verify.format_report(verify.compare_runs(str(Path(td) / "a"), str(Path(td) / "b")))
+            self.assertIn("靠固定回件通过 1 条，不算真实接入", text)
+
+            template = Path(td) / "template"
+            use_host_replies(template, requests=[])
+            with self.assertRaisesRegex(SystemExit, "固定回件"):
+                run_multi_case.framework_identity(template)
+
+
 class AutoAffectedSelectionAndReport(unittest.TestCase):
 
     def test_s16_deleted_test_without_successor_escalates_and_real_git_add_delete_rename(self) -> None:
@@ -429,6 +468,7 @@ class AutoAffectedSelectionAndReport(unittest.TestCase):
                         mock.patch.object(verify, "AFFECTED_MAP", repo / "test" / "config" / "affected-map.yaml"), \
                         mock.patch.object(verify, "FRAMEWORK_PIN", repo / "test" / "config" / "framework-under-test.json"), \
                         mock.patch.object(verify, "prepare_shared"), \
+                        mock.patch.object(verify, "awaiting_host", return_value=None), \
                         mock.patch.object(verify.SHARED, "assembly", return_value=str(repo / "shared-template")), \
                         mock.patch.object(verify, "_run_with_peak_memory", side_effect=lambda argv, cwd, env: (
                             0, "未起子进程（只核选择与派发）：" + " ".join(map(str, argv)), None)), \
@@ -644,7 +684,7 @@ class AutoAffectedSelectionAndReport(unittest.TestCase):
                 self.assertCountEqual([[sibling], "compileall"], observed)
 
                 # 知识规则的目标已在上面删除，独立文件对照使用目标仍齐全的评审规则。
-                first_steps = {"S02": {"first": node, "measured_paths": ["devops/base/rules/story-reader-rules.yaml"]}}
+                first_steps = {"S02": {"first": node, "measured_paths": ["devops/base/skills/story/phases/story-review.md"]}}
                 delta.return_value = {"to": "worktree", "delivery_sha256": "first-source", "review": {
                     "status": "single_step", "steps": first_steps,
                 }}

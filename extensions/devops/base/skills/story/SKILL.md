@@ -1,58 +1,77 @@
 ---
 name: story
-description: /story 独立操作入口：只拉取转换材料（init）、整理已有单收件箱到阅读稿、查看切换或改善已有图、同步新材料或业务意见（update）、上传现稿（archive）、恢复覆盖前备份（restore）、适配知识（adapt）、只读统计（stats）、工具问题反馈（feedback）。普通需求开发由 Maison 原生受理。
+description: /story 独立操作入口：只取材料（init）、整理收件箱、看图换图、改现稿或同步新材料（update）、上传现稿（archive）、恢复远端正文（restore）、适配知识（adapt）、使用统计（stats）、工具反馈（feedback）。开发一张需求单由 Maison 受理，不必先发本命令。
 ---
 
-# story — 独立操作路由
+# story
 
-先核用户真实意图、同单原运行与本次行动权。已有运行沿原请求接续，不新建第二份；独立 `init`、现稿归档与免稿工程各自止于所托终点。
+先认用户要的终点，再看同单有没有正在办的任务。有就接着办，不另开一份。每项操作到所托结果为止，不顺带开工、改稿或上传。
 
-- **首次办理与材料确认**：
-  1. 按当前安装的 `framework/harness/scripts/goal-mode-entry.ts` 帮助先查同单原运行；已有专用任务先核已发未收，不遍历用户会话目录查入口。
-  2. 新需求单或已有单变更先按 `framework/docs/operations/project-entry.md` 保留发起委托时的原生引用（取最后一个 `#` 后的消息 ID，补料回复不替代起始消息）。只有明确单号或明确目录才走单据盘点与补料确认；无单日常微改、局部修辞、只查状态、现稿直接操作、纯取件或用户明确只依据指定工程文件时，不创建假单、不追问补料。
-  3. 办理需求单或更新且尚未确认本轮材料时，先按[本地导入方法](rules/inbox_import.md)取得当轮盘点与确认定位（AR 经 `init --session-ref` 直接带回执与盘点，非 AR 只读本地盘点；已有本轮明确答复直接采用，不重复询问）。向用户只说明实际已到、缺项、收件箱路径和补充选择，不询问技术参数：
-     > 已取得……，尚缺……。本轮若有补充，请放入 `<实际单目录>/inbox/`，可以放整个目录。
-     > 1. 已放入，请导入。
-     > 2. 现有材料就是全部，开始分析。
-     预览、归类、导入与不补料确认命令均只在[本地导入方法](rules/inbox_import.md)维护；先完成本轮选择落地，再进入需求分析、编码或差异比较。受限角色缺本轮确认时退回原请求。
-  4. 受理完整开发时，按授权、真实档位（见 `framework/docs/operations/project-entry.md`）与 `framework/skills/project/goal-mode/SKILL.md` 的准备动作从 `--prepare-run --run-mode attended` 进入，按原生返回领取 `--next`、执行 `execute_command` 与 `next_command`。仅有 `--prepare-source`、蓝图校验或本地稿件时，不得主会话自行编码或签完整交付。需要 Story 成文时随 Maison 原生设计完成节点执行，不把未提写稿当拒绝写稿，缺权限返回等待条件。
-- **CLI 与定位约定**：以下命令均从**实际工程根**运行：`<ext>` 取签发的扩展安装根，或读 `framework.config.json > paths.extension_dir`（缺省 `doc/extensions`）；`<单目录>` 取已核主体对应的实际目录（直接交付稿或存在多候选时给 `status / check / view / update / publish` 传同一工程相对 `--request-file`，由原请求定位实际 `output_root`）。CLI 入口：`node "<ext>/devops/base/skills/story/scripts/core/story-cli.mjs" <子命令> [参数]`。
+命令从工程根运行，插件目录是本页路径中 `base` 的上一级。参数用 `--help` 查，之后按回件给出的下一步继续：
 
-## 独立操作路由（一步一止）
+```text
+node "<插件目录>/base/skills/story/scripts/core/story-cli.mjs" <子命令> --json
+```
 
-| 场景或命令 | 用途与入口 |
+| 用户要什么 | 怎么办 | 到哪里停 |
+|---|---|---|
+| 开发一张需求单 | 沿项目入口受理，把这张单指给需求来源。外部单先 `init` 取件，本地单先 `status` 盘点，都带 `--request-file <原请求>`，回件才会给出要问的话。确认并导入后继续原请求 | 用户原委托的终点。说了开工要等批准，只停施工，本来就该交、现在也准写的正式稿先交。写稿也要等批准，就先不写 |
+| 只取资料 `/story init` | `init <编号或目录>` | 交原件、可读稿和缺项。不归类、不追问补料、不建稿 |
+| 整理收件箱 | `import`，归类按[收件方法](rules/inbox_import.md) | 交阅读稿与原件的对应关系，不开工 |
+| 查进度 | `status` | 只读，不派发，不联网 |
+| 改现稿、处理意见、同步新材料 `/story update` | 按[更新方法](phases/update.md) | 本地稿改好并关闭本轮，不自动上传 |
+| 看图、换图、改善图 | `view`，改图按[图面方法](reference/svg.md) | 只看就不写文件 |
+| 上传现稿 `/story archive` | 先用 `publish --status` 核目标、稿件版本和附件，再按回件上传 | 远端逐件读回。需要独审却没审过时，说明“本版未审，未上传” |
+| 恢复远端正文 `/story restore` | `publish --restore` | 只恢复指定或唯一可证的覆盖前备份，本地稿和其他附件不动 |
+| 适配知识 `/story adapt` | 转[适配](../story-adaptation/SKILL.md) | 项目知识登记完成，或列出未完位置 |
+| 使用统计 `/story stats` | 转[统计](../story-stats/SKILL.md) | 只读 |
+| 工具不好用 `/story feedback` | `feedback`，把原话交给回件指定的服务 | 如实说明未配置、模拟未发、已收、失败或未知 |
+
+“继续”先查原待办。“恢复”可能指接着开发、撤回本地修改或恢复远端正文，看现场仍分不清才问。需求变了走更新，工具有问题走反馈。用户说了这次不访问平台，重新取材、看远端现版、核对上次的上传都不做，说明哪些还没核。
+
+## 确认本轮材料
+
+开发和更新都要先定下本轮用哪些材料。由你来问，受管任务不替你问。
+
+1. **原话已经说清用哪些**：拿盘点对一遍，直接导入，命令带 `--basis origin --confirm` 和这份盘点的 `--shown-inventory`，不再问。原话没管到的件写明排除，不默认全选。
+2. **没说清**：把取件或盘点回件里的 `facts` 和 `ask` 给用户看，可以加一句缺了它会影响什么。`ask` 可以换个问法，要写出单号、带问号，单独占一行，不用引号。尽量一句问完。有提问工具就用它问。
+3. **用户答复后**：马上运行提问那次回件里的 `next_import_args`，其中的盘点摘要不换成新的，`--question` 填用户实际看到的那句问话，一字不差。用提问工具一次问了几题时，填决定材料范围的那一题。这句答复已经定下范围，就加 `--confirm`。
+
+| 用户说 | 怎么办 |
 |---|---|
-| `/story init <编号或目录>`（只要原件与可读副本） | **只取材料，交本批即止**：运行 `story-cli.mjs init <编号或目录> [--source-dir <本地目录>] [--out <批次目录>] [--json]`。输出原件位置、转换后可读 `.md` 与图片位置、版本及缺项后立即结束，**不建分类、不写阅读稿、不建蓝图**。明确本地目录时只读本地；按单号取件时 `AR` 前缀走系统对接，其余仅读本地 |
-| 已有单收件箱整理归入阅读稿 | 有明确整理授权时，按[本地导入方法](rules/inbox_import.md)先预览内容、核 `.receipt.json` 与 `inbox/.classify.json`，再运行 `story-cli.mjs import --feature <原单> --json`；不发明新斜杠命令，不自动启动需求开发 |
-| 查看、切换或改善已有图 | 按[本地图](reference/svg.md)先运行 `story-cli.mjs view --feature <原单> [--request-file <原请求>] --mode status`；查看不写盘，切换只处理指定图，另获配套编辑权才沿 update 留存前像并增强（仅限后续独立维护既有稿件，受管写作不走本入口） |
-| `/story update <编号>`（新材料、评审回流或改稿） | 按 [phases/update.md](phases/update.md) 执行 `story-cli.mjs update --feature <编号> [--request-file <原请求>] --update-id <本轮编号> --action inputs\|prepare\|status\|feedback\|apply\|close\|restore` |
-| `/story archive <AR>` 或“把这份现稿上传” | 均先运行 `story-cli.mjs publish --feature <AR> --status` 核目标、原请求、正文与应传集（`selection_sha256`）及远端现版（`remote_version`）；多候选时选定具体 `--request-file`。核通过后按本次授权执行 `story-cli.mjs publish --feature <AR> --archive --request-file <原请求> --sha256 <摘要> --selection-sha256 <集合摘要>`；远端已变且取得用户对所见远端版的明确覆盖许可后才带 `--confirm-remote <JSON>`。不把独立委托追加到成文请求，也不绕过 `publish` 直接调适配器；只有受管归档已接手本次操作时才沿原调用查结果 |
-| `/story restore <AR>` | 仅按本次明确授权执行 `story-cli.mjs publish --feature <AR> --restore [--request-file <原请求>] [--archive-id <id>]` 恢复覆盖前远端正文，保留本地稿；第三方已改交回差异，用户取消冲突才带 `--cancel-conflict <版本>` |
-| `/story adapt` | 转读 [../story-adaptation/SKILL.md](../story-adaptation/SKILL.md) 完成当前仓只读检查、知识适配与游标登记 |
-| `/story stats` | 转读 [../story-stats/SKILL.md](../story-stats/SKILL.md) 输出本仓使用统计（严格只读） |
-| `/story feedback [说明]`（工具用起来有问题） | **工具问题与需求变更分开**：需求行为变化交当前稿或 `/story update`；工具问题不用单号，运行 `story-cli.mjs feedback`（经 `--text` 或标准输入原样传入多行原话）定位目标仓 `<ext>/devops/adapters/skills/feedback/SKILL.md`，再按目标 Skill 办理并如实报告未配置、模拟未外发、实收号、失败或结果不明（不明先核原发送，不重发试探） |
-| `/story help` | 只输出本表 |
+| “已放入” | 重新盘点，自己定位、归类，把新到的件在 `arrived` 里点名、引上这句原话，加 `--confirm` 导入，不再索要路径。没找到或读不了，说明查过哪里、缺什么 |
+| “就这些” | 提问时列出的件照常导入，加 `--confirm`。之后又多出来的件点名为不选用，只问这一件 |
+| “等一下，我再找找” | 还没定。不加 `--confirm`，先做不依赖材料的部分，等用户 |
+| 没答或答非所问 | 不当作“不补”，只澄清有歧义的部分 |
+| 连着说了两句 | 按最后一句核。它单独看不出范围，就换一句问法只确认范围，写出你已经听到的选择 |
 
-## 续办先看原回件
+回件里 `confirmation.applied` 为 `true` 才算选定。`confirmation.delivered` 为 `false` 时，新选的件还没送到设计者，先停下依赖它的设计：把回件里的 `source_interaction` 原样带上续办原请求，再跑 `status` 看到已送到才接着做。选择又变过，就换成最新回件里的那一段。续办没报错不等于送到了。仍没送到就照回件说明在等什么，不为此再问用户一遍。回件说答复暂时核实不了时，已登记的材料都保留，按回件恢复，继续做不依赖它的部分，不让用户重答。已经选定过的不重问，只核这次变了的件，换了引用的图、两张图对调也算变。
 
-- `init` 回件和更新中的 `acquired` 只证取到材料；业务采纳看本单正式依据，不能自行推进。
-- 更新已 `closed` 但 `usage.recorded` 为 `false` 时，按回件原因修复后用原编号 `close` 只补账。
-- 发布查询有 `pending` 或回件为 `write_state_unknown` 时，只按原单原操作核实；受管操作交原调用方。`recovered` 只说明原操作已核，须对照读回与本地稿，不能当作新稿上传成功。
-- `not_written` 只说明原操作未写，续写须重核委托、覆盖许可与版本；`review_required` 保留原稿与待办，等同版有效审查。
+用户没被问就说要加、要减，或要换某件的用途，脚本自己发现不了：运行 `status` 回件里的 `selection.amend_args`，核的是他这句话，`--data` 只写这句话点到的件，每件引上原话，其余维持原样，不再问用户。核不上就保留原选择，把改选记入未决项，只停受影响的部分。分不清说的是哪张单、哪一件时才问。
 
-## 取材边界与约定
+## 怎么读回件
 
-- **本地来源**：递归保留相对路径与原件，区分完整、部分取得和未取得，列出不可读原因与缺图，回流件单列待核，严格离线不联网；`.docx` 经 `docx-svg.py` 拆出可读 `.md` 与独立图片，同名异版分开保留、不覆盖原件。
-- **会议材料**：取件保留原话、版本和更正，取件即止；已有登记用[独立导入与更正](phases/meeting-read.md#独立导入与更正)核 `status` 中的原件、版本和有效更正。
-- **外部来源**：仅在获准对接中取得凭据，缺凭据由目标环境配置，任务正文与回件不传密钥；未随正文送达的图优先用本次可用等价原型核图义，仍缺则保留未核及影响。
+- `acquired` 只说明取到了，采用与否看正式设计。
+- `write_state_unknown`：有的件已写，或还不知道写没写，逐件看 `parts`。先用回件里带 `--recover-only` 的命令核原操作，这一步不写任何东西。每件都是 `confirmed` 也可能停在这里，缺的是整组读回或正文链接的证明：只能再核，不重发，用户同意覆盖或换了新稿都代替不了。
+- `pending_operation.request_file` 是另一张原请求：没了结的是那张请求的上传，这张请求既不能新写，也不能替它补。告诉用户是哪张请求、还差什么，问要不要先回去处理。用户同意后换成 `--request-file` 指那张请求，从 `publish --status` 重新开始，能不能补看用户对那张请求的许可。这张请求得到的上传或覆盖许可用不上。那边办完，再回到这张请求查它自己的清单。`request_file` 为空是记录里没写归属：只按编号核，不补，也不猜是哪张。
+- `request_target_mismatch`：指明的请求和归档编号，或和外部单，对不上，什么都没核也没传。先弄清用户说的是哪一件事：要办编号那一次，就用回件给出的 `request_file`；要办手上这张请求，就去掉编号重新查。
+- 全部核清，剩下的都是 `not_written`，远端也没有别人的改动，才用带 `--resume-paths` 的命令只补这几件。原来的上传许可没包含补传就先问用户。已写成的不重发。
+- `formal_attachments_changed`：正式附件后来有增减、换了版，或改了用途、换了点名原件，不再补传。`formal_attachments_unknown` 是旧记录没写当时的正式附件，只能核，不能补。告诉用户哪些没传，要传现在这一版，按下面覆盖的办法另起一次。
+- 整次返回 `not_written`：一件都没写出去。重新核委托、版本和覆盖许可后再上传。
+- `matches_readback` 只回答现在这一组正文和附件是不是已经完整送到，不等于还能不能写。为 `false` 时照 `readback_changes` 告诉用户差在哪里：原来那次办完了仍算办完，要传现在这一组就另行归档。只是用途或证明要求变了的，平台上的件没有变，另行归档时重新核对和登记，不重传。查不到清单时说查不到，不说没送到。点名原件换了或不在了，先问用户以哪一份为准，换了内容要重新收件才能再传。`--attachments` 的清单有哪条不成立，照说明补齐再查，不能把没读到的那件略过。渠道关着或本版未审只说明现在不能再写，已经送到的仍是送到。
+- `version_conflict`：已证实远端有别人的改动，原来那次不再续传。`parts` 里还有 `unknown` 就先核清。再把远端那一版给用户看，用户明确同意覆盖的是哪一版，才能继续。重新下载到同一版不算同意。同意只管他看过的那版远端和当时的本地稿与附件：命令同时带 `--confirm-remote` 和 `--selection-sha256`，任何一边又变了就重新给他看。
+- `review_required`：稿件保留，等本版独立审读。
+- `owned_by_request`：这件事归回件列出的原请求。接着那张单办，不另改一份，也不另记一笔。
+- `ambiguous_request`：有几张请求都对得上。把各自的来由和时间给用户选，不自己挑最近的，选定后每条命令都带 `--request-file`。选定以前不改稿，也不读图和附件，回件没列出不等于没有。
+- `owner_unverified`：查不清这份稿归谁。材料已定就可以比较、准备候选，先不改现稿，按回件恢复后再合入。
+- `source_selection_changed`：开轮以后材料换了，正文没动、只换了它引用的图也算。旧候选只供对照，用新编号另开一轮。
+- 上传渠道没有启用：本地稿照常有效。把回件里的启用命令和它的作用告诉用户，同意后再运行。启用不等于同意上传。
+- `conditional_write_unavailable`：渠道保证不了不覆盖别人的修改。取件、查询和本地稿照常，不换别的办法上传。`resume_unsupported` 是补不了剩下的件，把剩余清单告诉用户，不整组重传。
+- `formal_receipt_required`：现稿没有查到正式收件。自己按单号和稿件核回件列出的候选，仍找不到就告诉用户：可以另行同意把现有这份稿正式核收，不必重写。同意后由宿主受理核收，稿件原样不动，成了再回来归档。用户只说归档不算同意核收，也不补造请求。
+- 查询失败时，说明哪项事实未知。不换一份最近的稿件代替，也不去读宿主的内部文件。
 
 ## 使用记录
 
-你把本轮结果交给用户，或要先提交相关代码时，先用原单核账。原生任务还在推进就沿原命令继续；收到正式结果并确认写权释放后，按下面选一个收尾入口在答复用户或提交代码前结清（免写 Story、仅交本地稿或无后续轮次同样适用），核返回的新增、已记和缺口，不以 `/story stats` 补写：
+把结果交给用户或提交代码之前结算，以先到的为准。运行 `usage --finalize`，按实际工作给一种定位：受管运行给运行号，有原请求没有运行的给原请求，都没有的小改给所属需求的编号，再加检查报告的位置。原请求只说明这件事归谁，不证明做完了，小改都要有 Maison 认可的完成证据才记。独立更新在关闭时已经结算，不重复。更新已关闭但没记上账，按原因修好后再关闭同一轮，只补账。
 
-- **原生运行已交回**（`goal_session_result.run_id`）：`node "<ext>/devops/base/skills/story/scripts/core/story-cli.mjs" usage --finalize --feature <原主体> --run-id <实际运行号> --json`
-- **原请求直接交稿即止**：`node "<ext>/devops/base/skills/story/scripts/core/story-cli.mjs" usage --finalize --request-file <原受理文件> --json`
-- **主会话直接微改（无运行号）**：`node "<ext>/devops/base/skills/story/scripts/core/story-cli.mjs" usage --finalize --direct --request-file <原受理文件> --evidence <实际检查结果> --json`（已有项目身份时可用 `--feature <原主体>` 替代 `--request-file`）
-- **独立更新现稿**：由 `update --action close` 直接结算 `story update`，主会话不重复结算。
-
-命令只收定位参数与真实证据路径，不接收手工耗时、成功标志或 Git 提交人；若 `doc/usage.json` 属于本单候选被验输入或只读，先报告冲突并停写。只读统计、归档与查询不调用本命令。
+受管任务还在办就先接着办。归属不明时保留待核，不按独立小改结算。回件说完成证据取不到时，有没有原请求都一样：照实说明哪些工作没记和原因，业务结果照常交回，不为记账重跑，也不自己补数字。命令只收定位和真实证据，不填耗时、成功或提交人。把返回的新增、已记和缺口如实告诉用户。

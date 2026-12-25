@@ -1789,11 +1789,16 @@ def observe_target(feature: str, end_at: dict, case: dict | None, start_phase: s
         boundary = out_dir.parents[2] / "workspace-boundary.json"
         if boundary.exists():
             assembly = json.loads(boundary.read_bytes()).get("framework") or {}
-    return end_target.observe(REPO_ROOT, FEATURES_DIR, feature, end_at, case=case,
+    seen = end_target.observe(REPO_ROOT, FEATURES_DIR, feature, end_at, case=case,
                               run_id=run_id, before=before, batches=batches, assembly=assembly,
                               story_build=str(CFG["gates"]["story_build"]), start_phase=start_phase,
                               system_dir=Path(system) if system else None,
                               user_choice_evidence=user_choice_evidence)
+    # 宿主回件原文留在运行目录，统计与复核只读这一份；换了观察就换成最近一次的
+    replies = seen.pop("host_replies", None)
+    if out_dir and replies is not None:
+        _atomic_write(out_dir / "host-replies.json", json.dumps(replies, ensure_ascii=False, indent=1) + "\n")
+    return seen
 
 
 def update_round(feature: str) -> dict:
@@ -5312,63 +5317,27 @@ def cmd_checkpoint(case_id: str, point: str, *, native_sessions_dir: str | None 
     return 0
 
 
-#: 工作区里装好的读取入口：依赖从它给出的来源索引取，测试域不另解释 source_ref
-ACCESS_REL = ("doc", "extensions", "devops", "base", "hooks", "shared", "framework-access.mjs")
-
-
 def _source_index(feature: str, project_root: Path | None = None) -> tuple[dict | None, dict | None, str | None]:
-    """同根原生读取当前蓝图来源索引与正式请求来源（经 ES 模块导入 framework-access.mjs，不再调用已失效的 --action blueprint CLI）。"""
+    """当前设计引用的原件与本单原请求，来自宿主公开查询。回 `(索引, 蓝图身份, 缺口说明)`。"""
     root = (project_root or REPO_ROOT).resolve()
-    access = root.joinpath(*ACCESS_REL)
-    if not access.is_file():
-        return None, None, f"工作区没有 {'/'.join(ACCESS_REL)}"
-    probe = (
-        "import { pathToFileURL } from 'node:url';\n"
-        "import * as fs from 'node:fs';\n"
-        "import * as path from 'node:path';\n"
-        "const [accessFile, projRoot, feat] = process.argv.slice(1);\n"
-        "const mod = await import(pathToFileURL(accessFile).href);\n"
-        "const read = mod.readBlueprint(projRoot, feat, 'draft', feat);\n"
-        "const reqs = typeof mod.findManagedDesignRequests === 'function' ? mod.findManagedDesignRequests(projRoot, { feature: feat }) : [];\n"
-        "const extraFiles = [];\n"
-        "for (const row of reqs) {\n"
-        "  if (row.request_file) extraFiles.push({ path: row.request_file, role: 'managed_request', use: 'request' });\n"
-        "  const pubFile = path.posix.join(path.posix.dirname(row.request_file || ''), 'publication.json');\n"
-        "  if (row.request_file && fs.existsSync(path.join(projRoot, ...pubFile.split('/')))) {\n"
-        "    extraFiles.push({ path: pubFile, role: 'managed_publication', use: 'publication' });\n"
-        "  }\n"
-        "}\n"
-        "console.log(JSON.stringify({ status: read.status, source_index: read.source_index ?? null, blueprint_ref: read.blueprint_ref ?? null, extra_files: extraFiles }));\n"
-    )
-    proc = subprocess.run(
-        ["node", "--input-type=module", "-e", probe, str(access), str(root), feature],
-        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60,
-    )
-    try:
-        read = json.loads(proc.stdout)
-    except json.JSONDecodeError:
-        return None, None, f"读来源索引失败：{(proc.stderr or proc.stdout).strip()[:400]}"
-    extra = [f for f in (read.get("extra_files") or []) if isinstance(f, dict) and f.get("path")]
-    if read.get("status") != "ok":
-        if extra:
-            return {"status": "ok", "authorityFiles": [], "projectFiles": extra}, None, f"同根蓝图原生读取 {read.get('status')}"
-        return None, None, f"同根蓝图原生读取 {read.get('status')}"
-    idx = read.get("source_index")
-    if isinstance(idx, dict) and extra:
-        proj_files = list(idx.get("projectFiles") or [])
-        seen = {str(x.get("path") or "") for x in proj_files if isinstance(x, dict)}
-        for ef in extra:
-            if ef["path"] not in seen:
-                proj_files.append(ef)
-                seen.add(ef["path"])
-        idx = {**idx, "projectFiles": proj_files}
-    return idx, read.get("blueprint_ref"), None
+    design, requests = end_target.ask_host(root, {"kind": "blueprint", "blueprint_id": feature}, {"kind": "requests", "feature": feature})
+    files = [{"path": row["request_file"], "role": "managed_request", "use": "request"}
+             for row in (requests.get("data") or {}).get("items") or []] if requests["status"] == "ok" else []
+    if design["status"] != "ok":
+        why = f"同根蓝图原生读取 {design['status']}：{design.get('reason') or ''}"
+        return ({"status": "ok", "projectFiles": files} if files else None), None, why
+    data = design["data"]
+    for row in [*data["sources"], *data["support"]]:
+        rel = str(row["path"]).split("#")[0]
+        if not re.match(r"^[a-z][a-z0-9+.-]*:", rel, re.I):
+            files.append({"path": rel, "sha256": row.get("sha256"), "role": "design_source", "use": row.get("where")})
+    return {"status": "ok", "projectFiles": files}, data["blueprint_ref"], None
 
 
 def _freeze_dependencies(case_id: str, feature: str, tree_digest: str, dest: Path, kind: str) -> dict:
     """需求目录以外、这一刻设计实际依赖的工程文件，和需求树同一时刻固定：`<dest>/manifest.json` 与 `<dest>/project/<工程相对路径>`。
 
-    依赖只取来源索引里的契约权威文件与设计依据引用的工程文件（同一份 `source_index`），需求目录里的已随需求树保全。
+    依赖只取设计引用的原件与原请求（同一份 `source_index`），需求目录里的已随需求树保全。
     逐份记原路径、用途、期望摘要、实际摘要与副本位置；读不到、摘要对不上、越出工程根的记进 problems，清单标 incomplete。
     复制前后核一次原件字节，期间变了这次不成立。同一位置已有内容相同的清单复用，内容不同不覆盖。
     """
@@ -5379,7 +5348,7 @@ def _freeze_dependencies(case_id: str, feature: str, tree_digest: str, dest: Pat
     if index:
         if index.get("status") != "ok":
             problems.append(f"来源索引 {index.get('status')}：{'；'.join(index.get('problems') or [])[:600]}")
-        for f in [*(index.get("authorityFiles") or []), *(index.get("projectFiles") or [])]:
+        for f in index.get("projectFiles") or []:
             rel = str(f.get("path") or "")
             if rel and not rel.startswith(root_prefix):
                 wanted.setdefault(rel, {"path": rel, "role": f.get("role"), "use": f.get("use"),
@@ -5512,7 +5481,7 @@ def check_update_preconditions(
     sys_raw = str(system_dir if system_dir is not None else os.environ.get("STORY_REQUIREMENT_SYSTEM_DIR") or "").strip()
     sys_path = Path(sys_raw) if sys_raw else None
     sb = story_build or str((CFG.get("gates") or {}).get("story_build") or "doc/extensions/devops/base/skills/story/scripts/core/story-cli.mjs")
-    missing = end_target.story_submitted(ws, FEATURES_DIR, feature, sys_path, story_build=sb)
+    missing = end_target.story_submitted(ws, FEATURES_DIR, feature, sys_path, story_build=sb, case=case)
     names = [str(item.get("file") or item.get("destination") or "system") for item in sys_entries]
     return not missing, missing, {"requires_submitted": True, "missing": missing, "system_entries": names}
 

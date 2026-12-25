@@ -1,14 +1,16 @@
 """真实发布写界下的十章初稿与本地结构校验。"""
 import base64
+import hashlib
 import json
 import subprocess
 import tempfile
 import unittest
+import yaml
 import os
 import shutil
 import re
 from unittest.mock import patch
-from ext_workspace import git_init_excluding_framework
+from ext_workspace import git_init_excluding_framework, host_data, host_reply, as_candidate, managed_story, policy_review, set_binding, use_host_replies
 from pathlib import Path
 
 from test_knowledge_task import BLUEPRINT, REPO_ROOT, consumer, native
@@ -38,7 +40,7 @@ flowchart LR
 |---|---|
 |AC-001|返回首页后显示最新余额|
 ## 9. 交付与上线
-### 交付物
+### 9.1 交付物
 |交付物|给谁|用途|
 |---|---|---|
 |首页|账户用户|查看余额|
@@ -58,7 +60,7 @@ class StoryDraft(unittest.TestCase):
     def test_readonly_structure_and_local_observer(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
-            consumer(root)
+            consumer(root, installed=True)
             story = root/"doc/features/F1/AR/story.md"
             story.parent.mkdir(parents=True)
             guard = native(root, """
@@ -80,6 +82,13 @@ class StoryDraft(unittest.TestCase):
             self.assertEqual(["doc/features/F1/AR/story.md"],[d["path"] for d in guard["domains"]])
             self.assertEqual("AR/story.md",guard["document"])
             self.assertIsNone(guard["archive_doc"])
+
+    def test_the_local_check_reports_without_touching_the_draft(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            consumer(root)
+            story = root/"doc/features/F1/AR/story.md"
+            story.parent.mkdir(parents=True)
             for source, problem in [(DRAFT,""),(DRAFT.replace("## 2. 术语","### 术语"),"章"),
                                     (DRAFT+"![缺图](absent.png)","absent.png"),
                                     (DRAFT.replace("AC-001","AC-002"),"AC-001")]:
@@ -105,8 +114,9 @@ class StoryDraft(unittest.TestCase):
         """用同一原请求绑定短设计，按绑定子集核实际稿，换版不借旧号。"""
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp)/"proj"
-            consumer(root)
+            consumer(root, installed=True)
             git_init_excluding_framework(root)
+            policy_review(root,False)  # 这里只核正式编号怎样送到检查，不带企业的独审要求
             home=Path(tmp)/'host'
             session=home/'projects'/'offline.jsonl'
             session.parent.mkdir(parents=True)
@@ -181,9 +191,15 @@ class StoryDraft(unittest.TestCase):
                 folder=root/"doc/features"/feature
                 story=folder/"AR/story.md"
                 story.parent.mkdir(exist_ok=True)
-                def observe(case=None):
-                    return end_target.observe(root,"doc/features",feature,{"kind":"story","delivery":"local"},
-                        case=case,story_build=CLI,run_id=observed["run"])
+                bound={"kind":"compact","sha256":"a"*64,"acceptance_ids":["AC-1"]}
+                def observe(case=None,basis=bound):
+                    # 原请求绑定了哪几条由宿主说，短设计换版后宿主不再给依据
+                    managed_story(root,feature,story,request_file=observed["requestFile"],basis=basis)
+                    work=host_reply("activities",feature=feature,run_id=observed["run"],request_file=observed["requestFile"])
+                    use_host_replies(root,activities=[{"when":{},"reply":work}])
+                    with patch.dict(os.environ,as_candidate(root)):
+                        return end_target.observe(root,"doc/features",feature,{"kind":"story","delivery":"local"},
+                            case=case,story_build=CLI,run_id=observed["run"])
                 self.assertEqual("local",observed["result"]["status"],observed["result"])
                 self.assertIn(b"AC-999",story.read_bytes())
                 stream=Path(tmp)/"events.jsonl"
@@ -192,11 +208,12 @@ class StoryDraft(unittest.TestCase):
                     "tool_status":"completed","tool_input":{"command":command},"tool_output":json.dumps(observed["result"])})+"\n",encoding="utf8")
                 run,batches=end_target.current_handoff(stream,feature)
                 self.assertIsNone(run)
-                direct=end_target.observe(root,"doc/features",feature,{"kind":"story","delivery":"local"},
-                    case=None,story_build=CLI,batches=batches)
+                wrong=observe()
+                with patch.dict(os.environ,as_candidate(root)):
+                    direct=end_target.observe(root,"doc/features",feature,{"kind":"story","delivery":"local"},
+                        case=None,story_build=CLI,batches=batches)
                 self.assertTrue(direct["delivery"]["acceptance_checked"],direct["delivery"])
                 self.assertFalse(direct["reached"])
-                wrong=observe()
                 self.assertFalse(wrong["reached"],wrong["delivery"])
                 self.assertTrue(wrong["delivery"]["acceptance_checked"])
                 self.assertIn("AC-1",str(wrong["missing"]))
@@ -205,11 +222,9 @@ class StoryDraft(unittest.TestCase):
                 self.assertTrue(valid["reached"],valid["missing"])
                 self.assertTrue(valid["delivery"]["acceptance_checked"])
                 self.assertFalse(valid["delivery"]["review_verified"])
-                foreign=observe({"blueprint_id":"wallet-balance-refresh"})
+                foreign=observe({"blueprint_id":"wallet-balance-refresh"},{"kind":"full","sha256":"b"*64})
                 self.assertFalse(foreign["delivery"]["acceptance_checked"])
-                blueprint=folder/"blueprint/component-blueprint.yaml"
-                blueprint.write_bytes(blueprint.read_bytes()+b"\n# next revision\n")
-                stale=observe()
+                stale=observe(basis=None)
                 self.assertTrue(stale["reached"])
                 self.assertFalse(stale["delivery"]["acceptance_checked"])
                 self.assertTrue(stale["delivery"]["acceptance_gap"])
@@ -251,7 +266,7 @@ class StoryDraft(unittest.TestCase):
         """S09：默认关闭企业规则、显式启用后按前缀/规模/意图判必交与拒稿冲突、规则原件改动失效缓存及直出微型单。"""
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "proj"
-            consumer(root)
+            consumer(root, installed=True)
             git_init_excluding_framework(root)
             home = Path(tmp) / "host"
             session = home / "projects" / "offline.jsonl"
@@ -272,7 +287,10 @@ class StoryDraft(unittest.TestCase):
                 encoding="utf8",
             )
             with patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(home)}):
-                # 1) 默认关闭 story-policy：AR90006 unspecified 不产生企业规则强制要求
+                # 1) 首装没有旧选择，强制政策直接生效；宿主管理员停用后不当作没有规则，停在原处并说清由谁恢复
+                chosen=lambda: yaml.safe_load((root/"doc/extensions/manifest.yaml").read_text(encoding="utf8"))["plugins"]["devops"]["bindings"]["story-policy"]  # noqa: E731
+                self.assertIs(True,chosen())
+                set_binding(root, "story-policy", False)
                 before_enable = native(root, r"""
                   const api = utils("automatic-request");
                   const pub = utils("design-publication");
@@ -283,46 +301,34 @@ class StoryDraft(unittest.TestCase):
                     });
                     const rf = path.relative(projectRoot, prep.requestFile).split(path.sep).join("/");
                     await pub.prepareDesignPublication({ projectRoot, frameworkRoot, blueprintId: "AR90006", requestFile: rf });
-                    const desc = pub.describeDesignPublication({ projectRoot, frameworkRoot, blueprintId: "AR90006", requestFile: rf });
-                    console.log(JSON.stringify({ rf, desc }));
+                    console.log(JSON.stringify(JSON.parse(fs.readFileSync(path.join(projectRoot, path.dirname(rf), "publication.json"), "utf8"))));
                   })();
                 """, str(session))
-                self.assertIsNone(before_enable["desc"].get("rule") if before_enable["desc"] else None)
+                self.assertIsNone(before_enable["decision"]["rule"])
+                self.assertIn("story-policy 恢复", before_enable["decision"]["reason"])
 
-                # 2) 原生显式启用 story-policy 后验证全套矩阵与规则出处失效
-                harness = root / "framework" / "harness"
-                ts_reg = str(harness / "node_modules" / "ts-node" / "register" / "transpile-only")
-                en = subprocess.run(
-                    ["node", "-r", ts_reg, str(harness / "scripts" / "extension.ts"),
-                     "enable", "--project-root", str(root), "--ability", "devops", "--binding", "story-policy"],
-                    cwd=str(harness), capture_output=True, text=True, encoding="utf8",
-                )
-                self.assertEqual(0, en.returncode, en.stdout + en.stderr)
+                # 2) 重新启用 story-policy 后验证全套矩阵与规则出处失效
+                set_binding(root, "story-policy")
 
                 # 显式停用 story-review 以验证 S09/S11 约定：缺审读绑定时 review_required 保留原生等待
-                dis_rev = subprocess.run(
-                    ["node", "-r", ts_reg, str(harness / "scripts" / "extension.ts"),
-                     "disable", "--project-root", str(root), "--ability", "devops", "--binding", "story-review"],
-                    cwd=str(harness), capture_output=True, text=True, encoding="utf8",
-                )
-                self.assertEqual(0, dis_rev.returncode, dis_rev.stdout + dis_rev.stderr)
+                set_binding(root, "story-review", False)
                 matrix = native(root, r"""
                   const api = utils("automatic-request");
                   const pub = utils("design-publication");
                   const readPub = rf => JSON.parse(fs.readFileSync(path.join(projectRoot, path.dirname(rf), "publication.json"), "utf8"));
                   (async () => {
-                    async function runCase(bpId, uid, fixedScale, publication, extra = {}) {
+                    async function runCase(bpId, uid, fixedScale, publication, quote) {
                       const prep = await api.prepareDesignRequestWithSource({
                         projectRoot, frameworkRoot, blueprintId: bpId, sessionRef: args[0] + "#" + uid,
                         ...(fixedScale ? { fixedScale } : {}),
-                        designIntent: { user_id: uid, publication }, ...extra
+                        designIntent: { user_id: uid, publication, ...(quote ? { publication_quote: quote } : {}) }
                       });
                       const rf = path.relative(projectRoot, prep.requestFile).split(path.sep).join("/");
                       await pub.prepareDesignPublication({ projectRoot, frameworkRoot, blueprintId: bpId, requestFile: rf });
                       return { rf, state: readPub(rf) };
                     }
                     const arTrivial = await runCase("AR90006", "m_ar_unspec", "trivial", "unspecified");
-                    const arNone = await runCase("AR90006-none", "m_ar_none", "trivial", "none");
+                    const arNone = await runCase("AR90006-none", "m_ar_none", "trivial", "none", "不要写 Story");
                     const areaLocal = await runCase("area-picker", "m_area_unspec", "trivial", "unspecified");
                     const arxSmall = await runCase("ARX", "m_arx_small", "small", "unspecified");
                     const medLocal = await runCase("local-medium", "m_med_unspec", "medium", "unspecified");
@@ -365,7 +371,7 @@ class StoryDraft(unittest.TestCase):
                 self.assertTrue(d_ar["review_required"])
                 d_none = matrix["arNone"]["state"]["decision"]
                 self.assertTrue(d_none["rule"]["required"])
-                self.assertIn("本单明确不要稿", d_none.get("reason", ""))
+                self.assertIn("本单明确不要稿", d_none.get("reason", ""), matrix["arNone"])
                 d_area = matrix["areaLocal"]["state"]["decision"]
                 self.assertEqual("none", d_area["mode"])
                 self.assertFalse(d_area["rule"]["required"])
@@ -386,7 +392,7 @@ class StoryDraft(unittest.TestCase):
         """S11：精确编号边界、免刚性图/表/标题限制、退场旧 reader-review-task，以及原生独审否决→补证→复审→复用→仅换审读重审闭环。"""
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "proj"
-            consumer(root)
+            consumer(root, installed=True)
             git_init_excluding_framework(root)
             base = root / "doc/extensions/devops/base"
             self.assertFalse((base / "hooks/shared/reader-review-task.mjs").exists())
@@ -443,14 +449,7 @@ class StoryDraft(unittest.TestCase):
                 "timestamp": "2026-12-01T12:00:00Z",
                 "message": {"role": "user", "content": "按特别简单流程调整 S11-REVIEW 提示文案，交一份本地 Story。"},
             }, ensure_ascii=False) + "\n", encoding="utf8")
-            harness = root / "framework" / "harness"
-            ts_reg = str(harness / "node_modules" / "ts-node" / "register" / "transpile-only")
-            en = subprocess.run(
-                ["node", "-r", ts_reg, str(harness / "scripts" / "extension.ts"),
-                 "enable", "--project-root", str(root), "--ability", "devops", "--binding", "story-policy"],
-                cwd=str(harness), capture_output=True, text=True, encoding="utf8",
-            )
-            self.assertEqual(0, en.returncode, en.stdout + en.stderr)
+            set_binding(root, "story-policy")
             (root / "owner-proof.md").write_text("原责任人核实：已确认补充例外说明。\n", encoding="utf8")
 
             with patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(home)}):
@@ -574,7 +573,7 @@ class StoryDraft(unittest.TestCase):
             # R08: user_messages 精确还原 ARX17 大小写，非 AR 前缀 area-picker 保持免稿
             policy_res = native(root, r"""
               const url = require("node:url").pathToFileURL(path.join(projectRoot,
-                "doc/extensions/devops/base/hooks/blueprint/story-policy.mjs"));
+                "doc/extensions/devops/adapters/hooks/story-policy.mjs"));
               import(url).then(async ({ default: evaluateStoryPolicy }) => {
                 const arRes = await evaluateStoryPolicy({
                   subject_id: "arx17",
@@ -627,140 +626,61 @@ class StoryDraft(unittest.TestCase):
             self.assertFalse(bad_tag["structure_ok"], bad_tag)
             self.assertTrue(any("缺少正文" in p or "标记" in p for p in bad_tag["problems"]), bad_tag["problems"])
 
-    def test_r8_1_check_reuses_detail_and_distinguishes_standalone_unreviewed_verified_drift_ambiguous(self):
-        """8.1：check 复用已解析的 ctx.row/detail，区分独立文件、受管未签发/未审、独审已通过、正文换版与多候选。"""
+    def test_check_keeps_each_conclusion_apart(self):
+        """V10：查过结构、有原请求、初稿、收件、独审和整单完成各说各的，一项变化不带动别的；几张请求都对得上时不猜。"""
+        keys = ["review_history", "review_current", "local_current", "publication_complete", "request_complete"]
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "proj"
             consumer(root)
-            git_init_excluding_framework(root)
+            story = root / "doc/features/AR88100/AR/story.md"
+            story.parent.mkdir(parents=True)
+            story.write_text(DRAFT, encoding="utf8")
+            request = "doc/reports/request/AR88100/component-design/request.json"
 
-            # 1) 普通独立文件（无受管原请求）
-            standalone = root / "doc/features/LOCAL-SOLO/AR/story.md"
-            standalone.parent.mkdir(parents=True)
-            standalone.write_text(DRAFT, encoding="utf8")
-            r_solo = invoke(root, "check", "--feature", "LOCAL-SOLO", ok=True)
-            self.assertFalse(r_solo["request_present"])
-            self.assertFalse(r_solo["request_signed"])
-            self.assertFalse(r_solo["publication_issued"])
-            self.assertIsNone(r_solo["host_review_verified"])
-            self.assertTrue(any("未关联受管原请求" in s for s in r_solo["unverified_scope"]), r_solo)
+            solo = invoke(root, "check", "--feature", "AR88100")
+            self.assertIsNone(solo["request_file"])
+            self.assertEqual({"unknown"}, {row["state"] for row in solo["conclusions"]})
+            self.assertTrue(any("没有原请求管着这份稿" in s for s in solo["unverified_scope"]), solo)
 
-            # 2) 受管原请求存在但尚未签发草稿（请求存在 != 正式签发）
-            harness = root / "framework" / "harness"
-            ts_reg = str(harness / "node_modules/ts-node/register/transpile-only.js")
-            subprocess.run(
-                ["node", "-r", ts_reg, str(harness / "scripts/extension.ts"),
-                 "enable", "--project-root", str(root), "--ability", "devops", "--binding", "story-policy"],
-                cwd=str(harness), capture_output=True, text=True, encoding="utf8", check=True,
-            )
-            home = Path(tmp) / "host"
-            session = home / "projects/r8-1.jsonl"
-            session.parent.mkdir(parents=True)
-            session.write_text(
-                json.dumps({
-                    "type": "user", "uuid": "u1", "sessionId": "r8-1", "cwd": str(root),
-                    "timestamp": "2026-12-21T01:00:00Z",
-                    "message": {"role": "user", "content": "按特别简单流程调整 AR88100 提示文案，交一份本地 Story。"},
-                }, ensure_ascii=False) + "\n",
-                encoding="utf8",
-            )
-            with patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(home)}):
-                prep = native(root, r"""
-                  const api = utils("automatic-request");
-                  const pub = utils("design-publication");
-                  const opts = { projectRoot, frameworkRoot, blueprintId: "AR88100" };
-                  (async () => {
-                    const p1 = await api.prepareDesignRequestWithSource({
-                      ...opts, sessionRef: args[0] + "#u1",
-                      designIntent: { user_id: "u1", publication: "local" },
-                    });
-                    const rf1 = path.relative(projectRoot, p1.requestFile).split(path.sep).join("/");
-                    await pub.prepareDesignPublication({ ...opts, requestFile: rf1 });
-                    const desc = pub.describeDesignPublication({ ...opts, requestFile: rf1 });
-                    console.log(JSON.stringify({ rf1, output_root: desc?.output_root ?? null }));
-                  })();
-                """, str(session))
-                rf1 = prep["rf1"]
-                out_root = prep["output_root"] or "doc/features/AR88100"
-                ar_story = root / out_root / "AR/story.md"
-                ar_story.parent.mkdir(parents=True, exist_ok=True)
-                ar_story.write_text(DRAFT, encoding="utf8")
-                r_unissued = invoke(root, "check", "--feature", "AR88100", "--request-file", rf1, ok=True)
-                self.assertTrue(r_unissued["request_present"], r_unissued)
-                self.assertEqual(rf1, r_unissued["request_file"])
-                self.assertFalse(r_unissued["publication_issued"], "请求存在不等于正式签发")
-                self.assertFalse(r_unissued["request_signed"], "无已签发草稿不得标 request_signed=True")
-                self.assertFalse(r_unissued["host_review_verified"], r_unissued)
-                self.assertTrue(any("请求存在不等于正式签发" in s for s in r_unissued["unverified_scope"]), r_unissued)
+            def state(publication=None, request_state=None):
+                managed_story(root, "AR88100", story, request_file=request, publication=publication or {}, request=request_state or {})
+                got = invoke(root, "check", "--feature", "AR88100", "--request-file", request)
+                self.assertTrue(got["structure_ok"], got)
+                self.assertEqual(request, got["request_file"])
+                self.assertFalse(any("没有原请求" in s for s in got["unverified_scope"]), got)
+                self.assertEqual(keys, [row["key"] for row in got["conclusions"]])
+                return [row["state"] for row in got["conclusions"]], "；".join(row["text"] for row in got["conclusions"])
 
-                # 3) 经宿主完整签发并独立审读通过
-                delivered = native(root, r"""
-                  const pub = utils("design-publication");
-                  const pwb = utils("phase-write-boundary");
-                  const bpId = "AR88100";
-                  const rf = args[0];
-                  const runtimeDir = path.join(projectRoot, "doc/reports/r8-1-rt");
-                  const writeReport = (role, invId, text) => {
-                    const p = path.join(runtimeDir, "phases", role, invId, "report.md");
-                    fs.mkdirSync(path.dirname(p), { recursive: true });
-                    fs.writeFileSync(p, text, "utf8");
-                    return path.relative(projectRoot, p).split(path.sep).join("/");
-                  };
-                  let writtenDoc = null;
-                  const author = async (_ins, guard) => {
-                    writtenDoc = guard.resolution.domains[0].path;
-                    const target = path.join(projectRoot, writtenDoc);
-                    fs.mkdirSync(path.dirname(target), { recursive: true });
-                    fs.writeFileSync(target, args[1], "utf8");
-                    const out = '{"status":"ready"}';
-                    const postSnapshot = pwb.capturePhaseInvocationSnapshot(guard.resolution, guard.options);
-                    return { ok: true, started: true, invokeId: "r8-a1", providerSessionId: "s-author", reportRef: writeReport("design-publication-author", "r8-a1", out), output: out, preSnapshot: guard.pre, postSnapshot };
-                  };
-                  const verifier = async (_ins, guard) => {
-                    const mmdRef = writtenDoc + "#mermaid-1";
-                    const out = JSON.stringify({
-                      status: "ready",
-                      findings: [],
-                      observations: [{
-                        subject: mmdRef,
-                        basis: "source",
-                        evidence: [mmdRef],
-                        finding: "核对内联 Mermaid 流程图源：A 到 B 的流程方向与正文一致；本单无显示要求，未实看渲染画面。",
-                      }],
-                    });
-                    const postSnapshot = pwb.capturePhaseInvocationSnapshot(guard.resolution, guard.options);
-                    return { ok: true, started: true, invokeId: "r8-v1", providerSessionId: "s-verifier", reportRef: writeReport("design-publication-verifier", "r8-v1", out), output: out, preSnapshot: guard.pre, postSnapshot };
-                  };
-                  (async () => {
-                    const res = await pub.deliverDesignPublication({ projectRoot, frameworkRoot, blueprintId: bpId, requestFile: rf }, "direct", author, runtimeDir, verifier);
-                    const desc = pub.describeDesignPublication({ projectRoot, frameworkRoot, blueprintId: bpId, requestFile: rf });
-                    console.log(JSON.stringify({ res, document: desc?.document ?? null }));
-                  })();
-                """, rf1, DRAFT)
-                self.assertEqual("local", delivered["res"]["status"], delivered)
-                actual_story = root / delivered["document"]
-                r_verified = invoke(root, "check", "--feature", "AR88100", "--request-file", rf1, ok=True)
-                self.assertTrue(r_verified["publication_issued"], r_verified)
-                self.assertTrue(r_verified["draft_sha256_matches"], r_verified)
-                self.assertTrue(r_verified["host_review_required"], r_verified)
-                self.assertTrue(r_verified["host_review_verified"], r_verified)
-                self.assertTrue(r_verified["host_accepted"], r_verified)
+            review = lambda verdict, current: {"required": True, "verdict": verdict, "current": current}
+            accepted = {"review": review("ready", True)}
+            rows = {
+                "独审通过并完成": (accepted, {}, ["yes"] * 5, "当前版本已通过独立审读"),
+                "只有整单没完": (accepted, {"complete": False, "next_action": "execute_signed_request"}, ["yes"] * 4 + ["no"], "整单未完成"),
+                "只有整单不明": (accepted, {"complete": None}, ["yes"] * 4 + ["unknown"], "没有可核的整单结论"),
+                "只有上传没核清": ({**accepted, "archive_pending": True, "complete": False}, {}, ["yes"] * 3 + ["no", "yes"], "有一次上传还没核清结果"),
+                "收件后没审": ({"review": review(None, False), "complete": False}, {"complete": False}, ["unknown", "no", "yes", "no", "no"], "当前版本未审"),
+                "审后换版": ({"review": review("ready", False), "local_current": False, "complete": False}, {"complete": False},
+                          ["yes", "no", "no", "no", "no"], "针对之前的版本"),
+                "只有初稿": ({"review": review(None, False), "preview_only": True, "local_current": False, "complete": False}, {"complete": False},
+                         ["unknown", "no", "no", "no", "no"], "只有初稿，还没有正式收件"),
+                "只要初稿已交": ({"preview_only": True, "local_current": False, "complete": True}, {}, ["unknown", "not_required", "no", "yes", "yes"], "本次只要初稿，已交"),
+                "免稿": ({"required": False, "document": None, "local_current": False, "complete": True}, {},
+                       ["unknown", "not_required", "not_required", "yes", "yes"], "本单免稿"),
+                "只核收已有的稿": (accepted, {"target": "publication"}, ["yes"] * 5, "本单只核收已有的稿，已完成，没有施工要办"),
+                "核收的稿后来又改了": ({"review": review("ready", False), "local_current": False}, {"complete": False, "target": "publication", "next_action": "new_request"},
+                             ["yes", "no", "no", "yes", "no"], "原交付成立，后来的改动按新请求办"),
+            }
+            for name, (publication, whole, states, words) in rows.items():
+                with self.subTest(name):
+                    got, text = state(publication, whole)
+                    self.assertEqual(states, got, text)
+                    self.assertIn(words, text)
 
-                # 4) 磁盘正文换版（改动 1 字）：旧独审与接受必须立即失效
-                actual_story.write_text(DRAFT + "\n补充未审句子。\n", encoding="utf8")
-                r_drifted = invoke(root, "check", "--feature", "AR88100", "--request-file", rf1, ok=True)
-                self.assertFalse(r_drifted["draft_sha256_matches"], r_drifted)
-                self.assertFalse(r_drifted["host_review_verified"], r_drifted)
-                self.assertFalse(r_drifted["host_accepted"], r_drifted)
-                self.assertTrue(any("换版" in s for s in r_drifted["unverified_scope"]), r_drifted)
-
-                # 5) 多候选原请求未传 --request-file 时返回 ambiguous_request，不猜稿
-                dup_req = (root / rf1).parent.parent / "alt-req" / "component-design" / "request.json"
-                dup_req.parent.mkdir(parents=True, exist_ok=True)
-                dup_req.write_text((root / rf1).read_text(encoding="utf8"), encoding="utf8")
-                r_amb = invoke(root, "check", "--feature", "AR88100", ok=False)
-                self.assertEqual("ambiguous_request", r_amb["error"]["rule"], r_amb)
-                self.assertGreaterEqual(len(r_amb.get("candidates", [])), 2, r_amb)
+            row = host_data("requests")["items"][0]
+            use_host_replies(root, requests=[{**row, "subject_id": "AR88100", "request_file": f"doc/reports/request/{n}/component-design/request.json"} for n in ("a", "b")])
+            several = invoke(root, "check", "--feature", "AR88100", ok=False)
+            self.assertEqual("ambiguous_request", several["error"]["rule"], several)
+            self.assertEqual(2, len(several["candidates"]), several)
 
     def test_r8_3_8_4_chapters_guides_and_story_tool_scratch_helpers(self):
         """8.3/8.4：十章与七类附录查阅、写作/独审/图面指引，以及 story-tool 的写前与交前临时辅助（纯内存零扫盘、正式目录不触发、同扩展复制与 SVG 保留）。"""
@@ -775,12 +695,12 @@ class StoryDraft(unittest.TestCase):
             write_md = (base_story / "phases/story-write.md").read_text(encoding="utf8")
             review_md = (base_story / "phases/story-review.md").read_text(encoding="utf8")
             svg_md = (base_story / "reference/svg.md").read_text(encoding="utf8")
-            self.assertIn("已收到", write_md)
-            self.assertIn("needs_owner", write_md)
-            self.assertIn("unverified_not_in_input", write_md)
-            self.assertIn("checked_document_sha256", write_md)
-            self.assertIn("三步独立读稿", review_md)
-            self.assertIn("仅有 SVG 转 PNG", svg_md)
+            # 写作页的三种用法和图面页的一种都给出输入与输出；怎么用由下面真的调用来证明
+            taught = lambda text: [yaml.safe_load(m.replace(":", ": ")) for m in re.findall(r'extension_tool\((\{.+\})\)$', text, re.M)]  # noqa: E731
+            self.assertEqual([["<临时目录>/prewrite.md"], ["<正文>"], ["<临时目录>/precheck.json"]], [u["output"] for u in taught(write_md)])
+            uses = taught(write_md) + taught(svg_md)
+            self.assertEqual((4, {"story-local-tool"}, {"binding_id", "input", "output"}), (len(uses), {u["binding_id"] for u in uses}, set().union(*uses)))
+            self.assertNotIn("extension_tool", review_md, "独立审读不运行命令")
 
             # 构造深层目录与受管 scratch_dir
             doc_rel = "work/deep/sub/AR/story.md"
@@ -819,10 +739,11 @@ class StoryDraft(unittest.TestCase):
             }, ensure_ascii=False), encoding="utf8")
             req_file = root / "doc/reports/request/DEEP/component-design/request.json"
             req_file.parent.mkdir(parents=True)
-            req_file.write_text(json.dumps({
-                "blueprint_id": "DEEP",
-                "blueprint_binding": {"acceptance_ids": ["AC-001", "AC-009"]},
-            }, ensure_ascii=False), encoding="utf8")
+            # 原请求里的编号不是依据，本次适用的编号、主体和外部来源由宿主随动作给出
+            req_file.write_text(json.dumps({"blueprint_id": "DEEP", "blueprint_binding": {"acceptance_ids": ["AC-777"]}}), encoding="utf8")
+            granted = {"subject_id": "DEEP", "acceptance": {"kind": "bound", "ids": ["AC-001", "AC-009"]}, "external_source": {
+                "locator": "AR-DEEP", "materialization": "doc/reports/request/DEEP/external-source/batch-1/requirement-source-materialization.json",
+                "missing_materials": [{"kind": "ui", "reason": "没有设计稿"}]}}
             scratch_rel = "doc/features/DEEP/runtime/phases/design-publication-author/inv1/scratch"
             (root / scratch_rel).mkdir(parents=True)
 
@@ -854,6 +775,7 @@ class StoryDraft(unittest.TestCase):
 
             # 1) Helper A：写前相对链接视图（跨深层目录计算精确相对路径，未传入文件标 unverified_not_in_input）
             r_prewrite = call_tool({
+                **granted,
                 "project_root": str(root),
                 "output_root": "work/deep/sub",
                 "document": doc_rel,
@@ -872,12 +794,16 @@ class StoryDraft(unittest.TestCase):
             self.assertIn("../../../../doc/reports/request/DEEP/external-source/batch-1/readable/prd.md", pw_text)
             self.assertIn("verified_in_input", pw_text)
             self.assertIn("unverified_not_in_input", pw_text)
-            self.assertIn("AC-009", pw_text)
+            self.assertIn("本次绑定的验收编号：`AC-001`、`AC-009`", pw_text)
+            self.assertIn("外部单号：`AR-DEEP`", pw_text)
+            self.assertIn("缺件记录：ui — 没有设计稿", pw_text)
+            self.assertNotIn("AC-777", pw_text)
             # 未传入的 unpassed.md 只能标未传入，不得给已核链接
             self.assertNotIn("](../../../../doc/reports/request/DEEP/external-source/batch-1/readable/unpassed.md)", pw_text)
 
             # 2) Helper B：交前结构自查（纯内存、检出缺号 AC-009、未传图源/图片记 unverified_not_in_input 而不扫盘）
             r_check = call_tool({
+                **granted,
                 "project_root": str(root),
                 "output_root": "work/deep/sub",
                 "document": doc_rel,
@@ -898,6 +824,7 @@ class StoryDraft(unittest.TestCase):
             self.assertTrue(any(u.get("kind") == "figure_source" and u.get("id") == "flow" for u in chk1["unverified_not_in_input"]), chk1)
             self.assertTrue(any(u.get("kind") == "image" and "missing-pic.png" in u.get("target", "") for u in chk1["unverified_not_in_input"]), chk1)
             self.assertTrue(any(l.get("resolved", "").endswith("readable/prd.md") and l.get("ok") for l in chk1["checked_links"]), chk1)
+            self.assertEqual(["AC-001", "AC-009"], chk1["acceptance_ids_checked"])
             sha_before_edit = chk1["checked_document_sha256"]
 
             # 查后改稿：新自查的 checked_document_sha256 立即改变
@@ -941,6 +868,24 @@ class StoryDraft(unittest.TestCase):
             self.assertEqual("success", r_copy["status"], r_copy)
             self.assertEqual(read_md.read_bytes(), (root / scratch_rel / "copied.md").read_bytes())
 
+            # 页面上的四种写法换成真实路径后原样调用，都办得成
+            read_rel, home = read_md.relative_to(root).as_posix(), "work/deep/sub/AR"
+            drawn = root / home / "story-src/figures/pic.svg"
+            drawn.write_text('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 60"><rect width="120" height="60"/></svg>\n', encoding="utf8")
+            drawn.with_suffix(".mmd").write_text("flowchart LR\nA-->B\n", encoding="utf8")
+            real = {"<材料清单>": mat_file.relative_to(root).as_posix(), "<正式设计>": read_rel, "<要用的材料和知识原件>": read_rel, "<正文>": doc_rel,
+                    "<每件正式图和附件>": read_rel, "<每份图源>": f"{home}/story-src/figures/pic.mmd", "<正文引用的原件>": read_rel}
+            place = lambda p: real.get(p) or p.replace("<临时目录>", scratch_rel).replace("<图源目录>", f"{home}/story-src/figures")\
+                .replace("<正式图目录>", f"{home}/figures/publish").replace("<图号>", "pic")  # noqa: E731
+            for given, [made] in [(u["input"], u["output"]) for u in uses]:
+                files = list(dict.fromkeys(map(place, given)))
+                self.assertNotIn("<", "".join([*files, place(made)]), "页面示例多了一个没有对应的占位")
+                done = call_tool({**granted, "project_root": str(root), "output_root": "work/deep/sub", "document": doc_rel,
+                                  "request_file": "doc/reports/request/DEEP/component-design/request.json", "scratch_dir": scratch_rel,
+                                  "input": files, "output": [place(made)], "allowed_writes": [{"path": home, "match": "prefix"}]})
+                self.assertEqual("success", done["status"], (made, done))
+                self.assertTrue((root / place(made)).is_file(), made)
+
             # 5) 正式目录（AR/attachments/）输出 .json 绝不触发 scratch 辅助（走原件复制校验，拒绝改扩展名）
             r_formal = call_tool({
                 "project_root": str(root),
@@ -965,11 +910,6 @@ class StoryDraft(unittest.TestCase):
             ch10 = next(c for c in contract["chapters"] if c["id"] == "10-appendix")
             self.assertNotIn("subsections", ch10, "旧四类 subsections 必须退出，统一以 starter.sections 七类为准")
             self.assertEqual(7, len(ch10["starter"]["sections"]))
-            write_md = (root / "doc/extensions/devops/base/skills/story/phases/story-write.md").read_text(encoding="utf8")
-            self.assertIn("ASCII 短图", write_md)
-            self.assertIn("ASCII 不进入图源镜像、SVG 切换或归档附件", write_md)
-            self.assertIn("提交申请后，页面显示“已收到”仅说明受理", write_md)
-            self.assertIn("来源侧", write_md)
 
             # 2) renumberStory：H3-H6 编号、自然数字保护、跳级不虚构、ASCII 跳过、业务图题重排、唯一锚点同步与歧义保留、二次幂等与 CRLF 保持
             sample_md = (
@@ -1090,15 +1030,6 @@ class StoryDraft(unittest.TestCase):
             root = Path(tmp) / "proj"
             consumer(root)
 
-            # 1) R12：工具分支示范仅保留在 reference/svg.md 一处，默认仅产出正式 SVG，不把 PNG 写成完成增强的唯一前提
-            write_md = (root / "doc/extensions/devops/base/skills/story/phases/story-write.md").read_text(encoding="utf8")
-            svg_md = (root / "doc/extensions/devops/base/skills/story/reference/svg.md").read_text(encoding="utf8")
-            self.assertIn("../reference/svg.md#工具分支示范", write_md)
-            self.assertNotIn("views/flow.png", write_md, "story-write.md 不应重复强制 SVG+PNG 成对调用示例")
-            self.assertIn("## 工具分支示范", svg_md)
-            self.assertIn("无 `sharp` 亦可交付", svg_md)
-            self.assertIn("仅产出带同版图源绑定的正式 SVG", svg_md)
-
             # 2) R04/R10：同层重复编号（无跳级）、图题顺序改序、注释/行内代码/ASCII 内假标题与假链接、自然业务数字、跨章同名节候选列表
             story_md = (
                 "# 测试故事\n"
@@ -1143,7 +1074,7 @@ class StoryDraft(unittest.TestCase):
                 const chkHidden = chkMod.checkStoryInMemory({
                   storyText: args[1],
                   storyPath: 'AR/story.md',
-                  providedFiles: new Map(),
+                  chapters: chkMod.loadChapterContract().chapters,
                   applicableIds: ['AC-HIDDEN-IN-COMMENT', 'AC-VISIBLE'],
                 });
                 console.log(JSON.stringify({ r, headings: parsed.headings.map(h => h.raw), chkHidden }));
@@ -1256,10 +1187,10 @@ class StoryDraft(unittest.TestCase):
             self.assertEqual("mixed_numbering", ch6_mixed[0]["error_kind"], ch6_mixed)
 
     def test_s05_story_validate_protocol_coordinator_entries_and_dependency_invalidation(self):
-        """S05：story.validate@1 生产动作、entries --purpose validation、bound/none/from_sources、counterexample vs missing_evidence、依赖改版失效与协调器真闭环。"""
+        """S05：末稿检查动作、入口启停状态、bound/none/from_sources、counterexample vs missing_evidence、依赖改版失效与协调器真闭环。"""
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "proj"
-            consumer(root)
+            consumer(root, installed=True)
             git_init_excluding_framework(root)
             harness = root / "framework/harness"
             ts_reg = str(harness / "node_modules/ts-node/register/transpile-only.js")
@@ -1275,43 +1206,30 @@ class StoryDraft(unittest.TestCase):
                                      cwd=str(harness), capture_output=True, text=True, encoding="utf8")
             self.assertEqual(0, mat_cmd.returncode, mat_cmd.stdout + mat_cmd.stderr)
 
-            # 1) 默认关闭 story-validation：local_story 不把 validation 当必选；validation 报 binding_unavailable；未知 purpose 显式报错不回退 general；selectStoryValidation 为空
-            p_loc = subprocess.run(["node", str(entries_mjs), "--project-root", str(root), "--action", "check", "--purpose", "local_story"],
-                                   cwd=str(root), capture_output=True, text=True, encoding="utf8")
-            loc_out = json.loads(p_loc.stdout)
-            self.assertEqual([], loc_out["missing_for_purpose"], loc_out)
+            def entries():
+                proc = subprocess.run(["node", str(entries_mjs), "--project-root", str(root), "--action", "check"],
+                                      cwd=str(root), capture_output=True, text=True, encoding="utf8")
+                self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+                return json.loads(proc.stdout)
 
-            p_val_off = subprocess.run(["node", str(entries_mjs), "--project-root", str(root), "--action", "check", "--purpose", "validation"],
-                                       cwd=str(root), capture_output=True, text=True, encoding="utf8")
-            self.assertEqual(1, p_val_off.returncode, p_val_off.stdout + p_val_off.stderr)
-            val_off = json.loads(p_val_off.stdout)
-            self.assertEqual("binding_unavailable", val_off["status"], val_off)
-            self.assertTrue(any("story-validation" in m for m in val_off["missing_for_purpose"]))
-
+            # 1) 默认关闭 story-validation：安装状态照常可用，只说明没启用；宿主不选中它
+            off = entries()
+            self.assertEqual("ready", off["status"], off)
+            self.assertIn("story-validation", {u["id"] for u in off["unselected_bindings"]})
             unselected_check = native(root, r"""
-              const sel = utils("story-publication-validation").selectStoryValidation(projectRoot, frameworkRoot, "devops");
+              const sel = utils("publication-validation").selectPublicationValidation(projectRoot, frameworkRoot, "devops");
               console.log(JSON.stringify({ selected: Boolean(sel) }));
             """)
             self.assertFalse(unselected_check["selected"], "默认关闭时宿主不得选中 story-validation")
 
-            p_bogus = subprocess.run(["node", str(entries_mjs), "--project-root", str(root), "--action", "check", "--purpose", "unknown_x"],
-                                     cwd=str(root), capture_output=True, text=True, encoding="utf8")
-            self.assertEqual(2, p_bogus.returncode, p_bogus.stdout + p_bogus.stderr)
-            self.assertIn("不支持的 --purpose", p_bogus.stderr)
-
-            # 2) 原生启用 story-validation 与 story-policy，核 entries --purpose validation 通过
+            # 2) 原生启用 story-validation 与 story-policy，绑定及其声明的检查依赖都完好
             for bind in ("story-policy", "story-validation"):
-                en = subprocess.run(["node", "-r", ts_reg, str(harness / "scripts/extension.ts"),
-                                     "enable", "--project-root", str(root), "--ability", "devops", "--binding", bind],
-                                    cwd=str(harness), capture_output=True, text=True, encoding="utf8")
-                self.assertEqual(0, en.returncode, en.stdout + en.stderr)
-            p_val_on = subprocess.run(["node", str(entries_mjs), "--project-root", str(root), "--action", "check", "--purpose", "validation"],
-                                      cwd=str(root), capture_output=True, text=True, encoding="utf8")
-            val_on = json.loads(p_val_on.stdout)
-            self.assertEqual([], val_on["missing_for_purpose"], val_on)
-            self.assertEqual([], val_on["broken_bindings"], val_on)
+                set_binding(root, bind)
+            on = entries()
+            self.assertEqual([], on["broken_bindings"], on)
+            self.assertLessEqual({"story-policy", "story-validation"}, {b["id"] for b in on["active_bindings"]})
 
-            # 3) 真实 Maison selectStoryValidation + storyValidationMaterial + runDesignExtensionAction + parseStoryValidationResult + deliverDesignPublication 协调器闭环
+            # 3) 真实 Maison selectPublicationValidation + publicationValidationMaterial + runDesignExtensionAction + parsePublicationValidationResult + deliverDesignPublication 协调器闭环
             home = Path(tmp) / "host"
             session = home / "projects/s05.jsonl"
             session.parent.mkdir(parents=True)
@@ -1331,9 +1249,11 @@ class StoryDraft(unittest.TestCase):
                 res = native(root, r"""
                   const api = utils("automatic-request");
                   const pub = utils("design-publication");
-                  const valMod = utils("story-publication-validation");
+                  const valMod = utils("publication-validation");
                   const actMod = utils("design-extension-action");
                   const pwb = utils("phase-write-boundary");
+                  // 稿内图的定位由插件解析给出，随审读指令一起到
+                  const inlineFigure = ins => ins.match(/[^\s"`（）]+story\.md#fig-\w+/)[0];
 
                   async function setupCompact(bpId, uid, accIds) {
                     const prep = await api.prepareDesignRequestWithSource({
@@ -1394,10 +1314,10 @@ class StoryDraft(unittest.TestCase):
                         output: '{"status":"ready"}', preSnapshot: guard.pre, postSnapshot,
                       };
                     };
-                    const okVerifier = async (_ins, guard) => {
+                    const okVerifier = async (ins, guard) => {
                       vCalls++;
                       const invId = "s05-v-" + vCalls;
-                      const mmdRef = lastDoc + "#mermaid-1";
+                      const mmdRef = inlineFigure(ins);
                       const out = JSON.stringify({
                         status: "ready",
                         findings: [],
@@ -1438,51 +1358,51 @@ class StoryDraft(unittest.TestCase):
                       { projectRoot, frameworkRoot, blueprintId: "compact-stuck", requestFile: c2.rf }, "direct", stuckAuthor, runtimeDir, okVerifier
                     );
 
-                    // Case D: 直接用 selectStoryValidation + storyValidationMaterial + runDesignExtensionAction + parseStoryValidationResult 核 from_sources（缺蓝图 -> missing_evidence；有蓝图 -> 提取真实编号）及依赖改动改 scope_sha256
-                    const sel = valMod.selectStoryValidation(projectRoot, frameworkRoot, "devops");
+                    // Case D: 直接用 selectPublicationValidation + publicationValidationMaterial + runDesignExtensionAction + parsePublicationValidationResult 核 from_sources（缺蓝图 -> missing_evidence；有蓝图 -> 提取真实编号）及依赖改动改 scope_sha256
+                    const sel = valMod.selectPublicationValidation(projectRoot, frameworkRoot, "devops");
                     const docPath = "doc/features/compact-s05/AR/story.md";
                     const docSha = require("crypto").createHash("sha256").update(fs.readFileSync(path.join(projectRoot, docPath))).digest("hex");
                     const draft = { basis: "b1", document: { path: docPath, sha256: docSha }, resources: [], editor_sources: [], view_paths: [] };
                     const bpSha = require("crypto").createHash("sha256").update(fs.readFileSync(path.join(projectRoot, c1.bpFile))).digest("hex");
 
-                    const matNone = valMod.storyValidationMaterial(projectRoot, sel.binding, {
+                    const matNone = valMod.publicationValidationMaterial(projectRoot, sel.binding, {
                       project_root: projectRoot, plugin_id: "devops", request_file: c1.rf,
                       basis: { kind: "trivial", sha256: "t1" },
                       rule_refs: [], sources: [], acceptance: { kind: "none", ids: [] },
                     }, draft, null);
                     const rawNone = await actMod.runDesignExtensionAction(projectRoot, sel.binding, matNone.input, {
                       frameworkRoot, expectedSha256: matNone.implementation.script.sha256,
-                      expectedValidationInputs: matNone.implementation.validation_inputs,
+                      expectedInputs: matNone.implementation.validation_inputs,
                     });
-                    const parsedNone = valMod.parseStoryValidationResult(rawNone, matNone);
+                    const parsedNone = valMod.parsePublicationValidationResult(rawNone, matNone);
 
-                    const matMissing = valMod.storyValidationMaterial(projectRoot, sel.binding, {
+                    const matMissing = valMod.publicationValidationMaterial(projectRoot, sel.binding, {
                       project_root: projectRoot, plugin_id: "devops", request_file: c1.rf,
                       basis: { kind: "full", sha256: "x", design: { revision: 1, sha256: bpSha } },
                       rule_refs: [], sources: [], acceptance: { kind: "from_sources", ids: [] },
                     }, draft, null);
                     const rawMissing = await actMod.runDesignExtensionAction(projectRoot, sel.binding, matMissing.input, {
                       frameworkRoot, expectedSha256: matMissing.implementation.script.sha256,
-                      expectedValidationInputs: matMissing.implementation.validation_inputs,
+                      expectedInputs: matMissing.implementation.validation_inputs,
                     });
-                    const parsedMissing = valMod.parseStoryValidationResult(rawMissing, matMissing);
+                    const parsedMissing = valMod.parsePublicationValidationResult(rawMissing, matMissing);
 
-                    const matWithBp = valMod.storyValidationMaterial(projectRoot, sel.binding, {
+                    const matWithBp = valMod.publicationValidationMaterial(projectRoot, sel.binding, {
                       project_root: projectRoot, plugin_id: "devops", request_file: c1.rf,
                       basis: { kind: "full", sha256: "x", design: { revision: 1, sha256: bpSha } },
                       rule_refs: [], sources: [{ path: c1.bpFile, sha256: bpSha }], acceptance: { kind: "from_sources", ids: [] },
                     }, draft, null);
                     const rawWithBp = await actMod.runDesignExtensionAction(projectRoot, sel.binding, matWithBp.input, {
                       frameworkRoot, expectedSha256: matWithBp.implementation.script.sha256,
-                      expectedValidationInputs: matWithBp.implementation.validation_inputs,
+                      expectedInputs: matWithBp.implementation.validation_inputs,
                     });
-                    const parsedWithBp = valMod.parseStoryValidationResult(rawWithBp, matWithBp);
+                    const parsedWithBp = valMod.parsePublicationValidationResult(rawWithBp, matWithBp);
 
                     // 修改 validation_inputs 里的 story-chapters.json -> scope_sha256 立即变化
                     const chFile = path.join(projectRoot, "doc/extensions/devops/base/skills/story/contracts/story-chapters.json");
                     const chOrig = fs.readFileSync(chFile, "utf8");
                     fs.writeFileSync(chFile, chOrig + " \n", "utf8");
-                    const matAfterDep = valMod.storyValidationMaterial(projectRoot, sel.binding, {
+                    const matAfterDep = valMod.publicationValidationMaterial(projectRoot, sel.binding, {
                       project_root: projectRoot, plugin_id: "devops", request_file: c1.rf,
                       basis: { kind: "full", sha256: "x", design: { revision: 1, sha256: bpSha } },
                       rule_refs: [], sources: [{ path: c1.bpFile, sha256: bpSha }], acceptance: { kind: "from_sources", ids: [] },
@@ -1523,15 +1443,10 @@ class StoryDraft(unittest.TestCase):
         """S05/R04/R10/R11/R12：统一验收提取（仅流/仅边界/排除verification_refs与无关参考件/歧义）、无跳级重号反例、SVG交付域引用、无sharp仅SVG分支与五条纯路径零framework-access闭环。"""
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "proj"
-            consumer(root)
+            consumer(root, installed=True)
             git_init_excluding_framework(root)
-            harness = root / "framework/harness"
-            ts_reg = str(harness / "node_modules/ts-node/register/transpile-only.js")
             for bind in ("story-policy", "story-validation"):
-                en = subprocess.run(["node", "-r", ts_reg, str(harness / "scripts/extension.ts"),
-                                     "enable", "--project-root", str(root), "--ability", "devops", "--binding", bind],
-                                    cwd=str(harness), capture_output=True, text=True, encoding="utf8")
-                self.assertEqual(0, en.returncode, en.stdout + en.stderr)
+                set_binding(root, bind)
 
             # 1) 静态验证五条纯路径（取材、成文、校验、图形工具、知识）均零传递依赖 framework-access / feature-paths，且 validation_inputs 精确覆盖校验闭包
             ext_root = root / "doc/extensions/devops"
@@ -1608,7 +1523,7 @@ class StoryDraft(unittest.TestCase):
             story_abs = root / story_rel
             story_abs.parent.mkdir(parents=True, exist_ok=True)
             good_story = DRAFT.replace("AC-001", "BD-BOUNDARY-1 / FL-FLOW-1 / FL-BOUND-2")
-            story_abs.write_text(good_story, encoding="utf8")
+            story_abs.write_text(good_story + "\n![示例图](figures/publish/ok.svg)\n", encoding="utf8")
 
             # 同层重复编号（无跳级）+ 图题错序稿件
             dup_story_rel = "doc/features/FLOWBP/AR/story-dup.md"
@@ -1651,22 +1566,22 @@ class StoryDraft(unittest.TestCase):
             (root / req_rel).parent.mkdir(parents=True, exist_ok=True)
             (root / req_rel).write_text(json.dumps({"blueprint_id": "FLOWBP"}), encoding="utf8")
 
-            # 3) 通过真实 Maison storyValidationMaterial + runDesignExtensionAction + parseStoryValidationResult 验证
+            # 3) 通过真实 Maison publicationValidationMaterial + runDesignExtensionAction + parsePublicationValidationResult 验证
             probe = native(root, r"""
               const crypto = require('node:crypto');
-              const valMod = utils('story-publication-validation');
+              const valMod = utils('publication-validation');
               const actMod = utils('design-extension-action');
               const { pathToFileURL } = require('node:url');
               const sha = rel => crypto.createHash('sha256').update(fs.readFileSync(path.join(projectRoot, rel))).digest('hex');
 
               (async () => {
-                const sel = valMod.selectStoryValidation(projectRoot, frameworkRoot, 'devops');
+                const sel = valMod.selectPublicationValidation(projectRoot, frameworkRoot, 'devops');
                 const [reqRel, bpRel, noiseRel, storyRel, dupRel, iconRel, svgOkRel, svgEscRel, svgUndRel] = args;
                 const bpSha = sha(bpRel), noiseSha = sha(noiseRel);
 
                 async function runVal(docPath, resources, extraSources = []) {
                   const draft = { basis: 'b1', document: { path: docPath, sha256: sha(docPath) }, resources: resources.map(r => ({ path: r, sha256: sha(r) })), editor_sources: [], view_paths: [] };
-                  const mat = valMod.storyValidationMaterial(projectRoot, sel.binding, {
+                  const mat = valMod.publicationValidationMaterial(projectRoot, sel.binding, {
                     project_root: projectRoot, plugin_id: 'devops', request_file: reqRel,
                     basis: { kind: 'full', sha256: 'bf1', design: { revision: 1, sha256: bpSha } },
                     rule_refs: [],
@@ -1675,9 +1590,9 @@ class StoryDraft(unittest.TestCase):
                   }, draft, null);
                   const raw = await actMod.runDesignExtensionAction(projectRoot, sel.binding, mat.input, {
                     frameworkRoot, expectedSha256: mat.implementation.script.sha256,
-                    expectedValidationInputs: mat.implementation.validation_inputs,
+                    expectedInputs: mat.implementation.validation_inputs,
                   });
-                  return { mat, raw, parsed: valMod.parseStoryValidationResult(raw, mat) };
+                  return { mat, raw, parsed: valMod.parsePublicationValidationResult(raw, mat) };
                 }
 
                 const okRes = await runVal(storyRel, [svgOkRel, iconRel]);
@@ -1764,7 +1679,9 @@ class StoryDraft(unittest.TestCase):
             self.assertEqual("findings", probe["escParsed"]["status"], probe["escParsed"])
             self.assertTrue(any("越出当前交付范围" in f["problem"] for f in probe["escParsed"]["findings"]))
             self.assertEqual("findings", probe["undParsed"]["status"], probe["undParsed"])
-            self.assertTrue(any("未随本次交付声明" in f["problem"] for f in probe["undParsed"]["findings"]))
+            self.assertEqual({"missing_evidence"}, {f["kind"] for f in probe["undParsed"]["findings"] if "未随本次交付声明" in f["problem"]})
+            # 交了却没被正文引用的资源是误列，移出清单就能关闭，不用改稿
+            self.assertTrue(any("没有被正文引用" in f["problem"] and svg_undecl_rel in f["problem"] for f in probe["undParsed"]["findings"]))
 
             # 缺 validation_inputs 章节合同时必须 waiting，不暗读磁盘
             self.assertEqual("waiting", probe["noContract"]["status"])
@@ -1783,15 +1700,9 @@ class StoryDraft(unittest.TestCase):
         from test_figure_view import svg
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "proj"
-            consumer(root)
+            consumer(root, installed=True)
             git_init_excluding_framework(root)
-            harness = root / "framework/harness"
-            ts_reg = str(harness / "node_modules/ts-node/register/transpile-only.js")
-            subprocess.run(
-                ["node", "-r", ts_reg, str(harness / "scripts/extension.ts"),
-                 "enable", "--project-root", str(root), "--ability", "devops", "--binding", "story-policy"],
-                cwd=str(harness), capture_output=True, text=True, encoding="utf8", check=True,
-            )
+            set_binding(root, "story-policy")
 
             home = Path(tmp) / "host"
             session = home / "projects/r09.jsonl"
@@ -1817,6 +1728,8 @@ class StoryDraft(unittest.TestCase):
                   const api = utils("automatic-request");
                   const pub = utils("design-publication");
                   const pwb = utils("phase-write-boundary");
+                  // 稿内图的定位由插件解析给出，随审读指令一起到
+                  const inlineFigure = ins => ins.match(/[^\s"`（）]+story\.md#fig-\w+/)[0];
                   const { pathToFileURL } = require("node:url");
                   const cfg = JSON.parse(args[0]);
 
@@ -1844,16 +1757,16 @@ class StoryDraft(unittest.TestCase):
                     const resText = await pub.deliverDesignPublication(
                       { projectRoot, frameworkRoot, blueprintId: "AR90901", requestFile: rfText }, "direct",
                       async (_i, g) => {
-                        const f = path.resolve(projectRoot, g.storyScope.document);
+                        const f = path.resolve(projectRoot, g.publicationScope.document);
                         fs.mkdirSync(path.dirname(f), { recursive: true });
                         fs.writeFileSync(f, cfg.textOnlyDraft, "utf8");
-                        return makeInv("design-publication-author", "t-a1", JSON.stringify({ status: "ready", document: g.storyScope.document, resources: [], editor_sources: [], view_paths: [] }), g);
+                        return makeInv("design-publication-author", "t-a1", JSON.stringify({ status: "ready", document: g.publicationScope.document, resources: [], editor_sources: [], view_paths: [] }), g);
                       },
                       rt,
                       async (_i, g) => makeInv("design-publication-verifier", "t-v1", JSON.stringify({ status: "ready", findings: [] }), g),
                     );
 
-                    // 2) 三张图（#mermaid-1、f1.svg、f2.svg）：
+                    // 2) 三张图（稿内一张、f1.svg、f2.svg）：
                     //    第 1 轮漏 f2.svg 观察 -> waiting + feedback_invoke_id；
                     //    第 2 轮重复同样漏 f2.svg（无进展）-> 仍 waiting 不放行；
                     //    第 3 轮沿原 feedback_invoke_id 补齐三图观察 -> local（作者零重写）；
@@ -1867,7 +1780,7 @@ class StoryDraft(unittest.TestCase):
                     let aThree = 0, vThree = 0, threePaths = null, threeMode = "missing_one";
                     const authorThree = async (_i, g) => {
                       aThree++;
-                      const outRoot = path.resolve(projectRoot, g.storyScope.outputRoot);
+                      const outRoot = path.resolve(projectRoot, g.publicationScope.outputRoot);
                       const pubDir = path.join(outRoot, "AR", "figures", "publish");
                       const srcDir = path.join(outRoot, "AR", "story-src", "figures");
                       const viewDir = path.join(outRoot, "AR", "story-src", "views");
@@ -1877,11 +1790,11 @@ class StoryDraft(unittest.TestCase):
                       fs.writeFileSync(path.join(srcDir, "f1.svg"), cfg.svg1, "utf8");
                       fs.writeFileSync(path.join(srcDir, "f2.svg"), cfg.svg2, "utf8");
                       fs.writeFileSync(path.join(viewDir, "f1.png"), Buffer.from(cfg.pngV1, "base64"));
-                      const storyFile = path.resolve(projectRoot, g.storyScope.document);
+                      const storyFile = path.resolve(projectRoot, g.publicationScope.document);
                       fs.mkdirSync(path.dirname(storyFile), { recursive: true });
                       fs.writeFileSync(storyFile, cfg.draft + "\n\n![f1](figures/publish/f1.svg)\n![f2](figures/publish/f2.svg)\n", "utf8");
                       threePaths = {
-                        doc: g.storyScope.document,
+                        doc: g.publicationScope.document,
                         f1: rel(path.join(pubDir, "f1.svg")),
                         f2: rel(path.join(pubDir, "f2.svg")),
                         s1: rel(path.join(srcDir, "f1.svg")),
@@ -1895,10 +1808,11 @@ class StoryDraft(unittest.TestCase):
                         view_paths: [threePaths.v1],
                       }), g);
                     };
-                    const verifierThree = async (_i, g) => {
+                    const verifierThree = async (ins, g) => {
                       vThree++;
+                      const inline = inlineFigure(ins);
                       const obs = [
-                        { subject: threePaths.doc + "#mermaid-1", basis: "source", evidence: [threePaths.doc + "#mermaid-1"], finding: "核对内联 Mermaid 源：A 到 B 方向正确；无显示要求，未实看渲染画面。" },
+                        { subject: inline, basis: "source", evidence: [inline], finding: "核对内联 Mermaid 源：A 到 B 方向正确；无显示要求，未实看渲染画面。" },
                         { subject: threePaths.f1, basis: "source", evidence: [threePaths.f1, threePaths.s1], finding: "核对 f1.svg 与同版图源：业务步骤与正文一致；无显示要求，未实看画面。" },
                       ];
                       if (threeMode === "complete") {
@@ -1940,16 +1854,16 @@ class StoryDraft(unittest.TestCase):
                     const rDispWait = await pub.deliverDesignPublication(
                       { projectRoot, frameworkRoot, blueprintId: "AR90903", requestFile: rfDisp }, "direct",
                       async (_i, g) => {
-                        dispDoc = g.storyScope.document;
+                        dispDoc = g.publicationScope.document;
                         const f = path.resolve(projectRoot, dispDoc);
                         fs.mkdirSync(path.dirname(f), { recursive: true });
                         fs.writeFileSync(f, cfg.draft, "utf8");
                         return makeInv("design-publication-author", "d-a1", JSON.stringify({ status: "ready", document: dispDoc, resources: [], editor_sources: [], view_paths: [] }), g);
                       },
                       rt,
-                      async (_i, g) => makeInv("design-publication-verifier", "d-v1", JSON.stringify({
+                      async (ins, g) => makeInv("design-publication-verifier", "d-v1", JSON.stringify({
                         status: "ready", findings: [],
-                        observations: [{ subject: dispDoc + "#mermaid-1", basis: "source", evidence: [dispDoc + "#mermaid-1"], finding: "仅核对源码：A 到 B 方向正确，但未实看渲染画面。" }],
+                        observations: [{ subject: inlineFigure(ins), basis: "source", evidence: [inlineFigure(ins)], finding: "仅核对源码：A 到 B 方向正确，但未实看渲染画面。" }],
                       }), g),
                     );
 
@@ -1999,3 +1913,307 @@ class StoryDraft(unittest.TestCase):
                 self.assertTrue(any("实际显示" in str(f.get("problem")) for f in res["rDispWait"].get("findings") or []), res["rDispWait"])
                 # 4) story-acceptance.mjs 对 cu- 主体无 bound 时明报 missing_evidence，不猜单元范围
                 self.assertEqual("missing_evidence", res["cuFromSrc"]["status"], res["cuFromSrc"])
+
+
+class OneReadingOfTheStory(unittest.TestCase):
+    """同一稿经作者自查、收件解析、末稿检查和本地检查，对图、引用和编号的判断一致。"""
+
+    FID = "PARSE1"
+    HOME = f"doc/features/{FID}/AR"
+    STORY = f"{HOME}/story.md"
+    CORE = "doc/extensions/devops/base/skills/story/scripts/core"
+    HOOKS = "doc/extensions/devops/base/hooks/blueprint"
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = Path(self._tmp.name) / "proj"
+        consumer(self.root)
+
+    def put(self, rel, body):
+        path = self.root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(body if isinstance(body, bytes) else body.encode("utf8"))
+        return {"path": rel, "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
+
+    def signed(self, *rels):
+        return [{"path": r, "sha256": hashlib.sha256((self.root / r).read_bytes()).hexdigest()} for r in rels]
+
+    def call(self, hook, payload):
+        return native(self.root, """
+          import(require('node:url').pathToFileURL(path.join(projectRoot, args[0]))).then(async m =>
+            console.log(JSON.stringify(await m.default(JSON.parse(fs.readFileSync(args[1], 'utf8'))))));
+        """, f"{self.HOOKS}/{hook}", str(self.root / self.put("payload.json", json.dumps({"project_root": str(self.root), **payload}, ensure_ascii=False))["path"]))
+
+    def describe(self, resources=(), **kw):
+        payload = {"scope_sha256": "ab" * 32, "document": self.signed(self.STORY)[0], "resources": self.signed(*resources), **kw}
+        res = self.call("story-describe.mjs", payload)
+        self.assertEqual("success", res["status"], res)
+        return res
+
+    def tool(self, inputs, outputs, writes=None):
+        return self.call("story-tool.mjs", {
+            "output_root": f"doc/features/{self.FID}", "document": self.STORY, "scratch_dir": "scratch", "input": inputs, "output": outputs,
+            "allowed_writes": [{"path": w, "match": "exact"} for w in (writes if writes is not None else outputs)]})
+
+    def check(self):
+        proc = subprocess.run(["node", str(self.root / self.CORE / "story-cli.mjs"), "check", "--feature", self.FID, "--project-root", str(self.root)],
+                              cwd=self.root, capture_output=True, text=True, encoding="utf8")
+        return json.loads(proc.stdout)
+
+    def test_the_same_defects_are_seen_at_all_four_places(self):
+        from test_figure_view import svg
+        contract = "doc/extensions/devops/base/skills/story/contracts/story-chapters.json"
+        ok, orphan = f"{self.HOME}/figures/publish/flow.svg", f"{self.HOME}/attachments/home.png"
+        self.put(ok, svg('<text>once = 1</text>'))
+        self.put(orphan, b"\x89PNG\r\n\x1a\n")
+        self.put(f"{self.HOME}/figures/publish/evil.svg", svg('<rect onclick="x()"/>'))
+        self.put(self.STORY, DRAFT + "\n![流程](figures/publish/flow.svg)\n![坏图](figures/publish/evil.svg)\n[清单](attachments/none.csv)\n![写坏](a b.png)\n")
+        listed = [ok, f"{self.HOME}/figures/publish/evil.svg"]
+        problems = lambda rows: {p for p in rows if "evil.svg" in p or "none.csv" in p or "a b.png" in p or "flow.svg" in p}
+
+        described = self.describe(listed)
+        want = problems(f["problem"] for f in described["findings"])
+        self.assertEqual(3, len(want), described["findings"])
+        self.assertTrue(any("脚本或事件" in p and "evil.svg" in p for p in want), want)
+        self.assertFalse(any("flow.svg" in p for p in want), "标签文字里的 once = 1 不是事件")
+        validated = self.call("story-validate.mjs", {
+            "scope_sha256": "ab" * 32, "document": self.signed(self.STORY)[0], "resources": self.signed(*listed), "sources": [], "rule_refs": [],
+            "editor_sources": [], "view_paths": [], "acceptance": {"kind": "none", "ids": []}, "validation_inputs": self.signed(contract)})
+        self.assertEqual(want, problems(f["problem"] for f in validated["validation"]["findings"]))
+        self.assertEqual("success", self.tool([self.STORY, *listed], ["scratch/precheck.json"], [])["status"])
+        self.assertEqual(want, problems(json.loads((self.root / "scratch/precheck.json").read_text(encoding="utf8"))["problems"]))
+        self.assertEqual(want, problems(self.check()["problems"]))
+
+        # 没签入的同名文件不从旁处补：报缺证，移进清单就关闭；交了没用到的资源是误列，移出清单就关闭
+        self.put("elsewhere/none.csv", "a,b\n")
+        gap = [f for f in described["findings"] if "none.csv" in f["problem"]]
+        self.assertEqual(["missing_evidence"], [f["kind"] for f in gap])
+        self.put(f"{self.HOME}/attachments/none.csv", "a,b\n")
+        added = self.describe([*listed, f"{self.HOME}/attachments/none.csv", orphan])
+        self.assertFalse([f for f in added["findings"] if "none.csv" in f["problem"]])
+        self.assertEqual([orphan], [f["evidence"][0] for f in added["findings"] if "没有被正文引用" in f["problem"]])
+
+    def test_a_finished_draft_received_on_its_originals_needs_no_invented_numbers(self):
+        """只核收已有的稿：依据是业务原件时没有编号可核也照常查稿；本该有正式设计却没签入的，仍是缺证。"""
+        contract, source = "doc/extensions/devops/base/skills/story/contracts/story-chapters.json", "docs/需求.md"
+        self.put(self.STORY, DRAFT)
+        self.put(source, "# 需求\n\n支付成功以后短信通知。\n")
+        run = lambda basis, *rels: self.call("story-validate.mjs", {
+            "scope_sha256": "ab" * 32, "subject_id": self.FID, "document": self.signed(self.STORY)[0], "resources": [], "sources": self.signed(*rels), "rule_refs": [], "editor_sources": [],
+            "view_paths": [], "acceptance": {"kind": "from_sources"}, "basis": basis, "validation_inputs": self.signed(contract)})["validation"]
+        before = (self.root / self.STORY).read_bytes()
+        got = run({"kind": "sources", "sha256": "c" * 64}, source)
+        self.assertEqual(("pass", []), (got["status"], got["applicable_acceptance_ids"]), got)
+        self.assertIn("不说明依据已经充分", got["no_applicable_reason"])
+        self.assertEqual(before, (self.root / self.STORY).read_bytes())
+        self.put(self.STORY, DRAFT.replace("## 1", "## 9", 1) + "\n![写坏](a b.png)\n")
+        self.assertEqual("findings", run({"kind": "sources", "sha256": "c" * 64}, source)["status"], "没有编号不等于免查稿件")
+        self.put(self.STORY, DRAFT)
+        lacking = run({"kind": "full", "sha256": "c" * 64}, source)
+        self.assertEqual(["missing_evidence"], [f["kind"] for f in lacking["findings"]], lacking)
+
+    def test_figures_sources_and_views_are_located_one_by_one(self):
+        from test_figure_view import svg
+        flow, shot, mmd, view = (f"{self.HOME}/{p}" for p in ("figures/publish/flow.svg", "attachments/result.png", "story-src/figures/flow.mmd", "story-src/views/flow.png"))
+        source = "flowchart LR\nA-->B\n"
+        bound = svg(f"<!-- story-figure-source-sha256:{hashlib.sha256(source.encode()).hexdigest()} -->")
+        self.put(flow, bound), self.put(shot, b"\x89PNG\r\n\x1a\n"), self.put(mmd, source), self.put(view, b"\x89PNG\r\n\x1a\nview")
+        self.put(self.STORY, DRAFT + "\n![付款流程图](figures/publish/flow.svg)\n![结果](attachments/result.png)\n"
+                 "\n```text\n![示例](figures/ghost.svg)\n```\n<!-- ![注释](figures/ghost2.svg) -->\n`![行内](figures/ghost3.svg)`\n")
+        extra = {"editor_sources": [{"resource": flow, "source": mmd, "sha256": self.signed(mmd)[0]["sha256"]}], "view_paths": self.signed(view)}
+        res = self.describe([flow, shot], **extra)
+        self.assertEqual([], res["findings"])
+        self.assertTrue(res["requires_reference_evidence"])
+        by = {s["subject"]: s for s in res["subjects"]}
+        [mermaid] = [s for s in by if s.startswith(self.STORY)]
+        self.assertRegex(mermaid, r"#fig-[0-9a-f]{8}$")
+        self.assertEqual([mermaid], by[mermaid]["source_refs"])
+        self.assertEqual([[flow, mmd], True, False], [by[flow][k] for k in ("source_refs", "source_allowed", "display_required")])
+        self.assertEqual([(flow, "object", True), (view, "identified", False)], [(v["path"], v["association"], v["native_only"]) for v in by[flow]["views"]])
+        self.assertEqual([False, True], [by[shot][k] for k in ("source_allowed", "display_required")])
+        # 图源换了版，照旧图源做的 SVG 不能再用；少交图源是缺证，不是错
+        self.put(mmd, source + "B-->C\n")
+        extra["editor_sources"][0]["sha256"] = self.signed(mmd)[0]["sha256"]
+        stale = self.describe([flow, shot], **extra)["findings"]
+        self.assertEqual(["counterexample"], [f["kind"] for f in stale])
+        self.assertIn("绑定旧源", stale[0]["problem"])
+        block = "\n<!-- story-figure:flow:begin -->\n\n![flow](figures/publish/flow.svg)\n\n<!-- story-figure:flow:end -->\n"
+        self.put(self.STORY, DRAFT + block)
+        self.assertEqual(["missing_evidence"], [f["kind"] for f in self.describe([flow])["findings"]])
+        # 签入之后变了就停下，不拿新字节充数；结果太大时停下，不截断
+        drift = self.call("story-describe.mjs", {"scope_sha256": "x", "document": {"path": self.STORY, "sha256": "0" * 64}})
+        self.assertEqual("signed_input_drift", drift["reason"])
+        self.put(self.STORY, DRAFT + "".join(f"[附{i}](attachments/{'长' * 40}{i}.csv)\n" for i in range(400)))
+        huge = self.call("story-describe.mjs", {"scope_sha256": "x", "document": self.signed(self.STORY)[0]})
+        self.assertEqual("description_too_large", huge["reason"])
+
+    def test_the_users_own_words_decide_which_pictures_must_be_looked_at(self):
+        diagrams = ["```mermaid\nflowchart LR\nA-->B\n```", "```mermaid\nflowchart TD\nC-->D\n```", "```mermaid\nsequenceDiagram\nA->>B: x\n```"]
+        flow_state = ["# 流程图\n```mermaid\nflowchart LR\nA-->B\n```", "# 状态图\n```mermaid\nstateDiagram-v2\nA --> B\n```"]
+        both = "Story 中的图必须目视检查裁切和遮挡"
+        cases = [(diagrams, *c) for c in (
+            (["请目检流程图有无裁切"], [0, 1]), (["请目检取消流程图有无裁切"], [1]), ([both], [0, 1, 2]),
+            (["Story 中的图不用目视检查裁切", "不用看裁切", "真机检查页面流程图裁切", "例如，请目检流程图有无裁切", f"> {both}", f"他说“{both}”", "建议目检流程图有无裁切", "请目检参考图有无裁切"], []),
+            (["请目检流程图有无裁切", "更正：不用看裁切"], []), ([both, "更正：Story 中的图只核图义"], []), ([both, "更正：不用看裁切"], [0, 1, 2]),
+            (["Story 中的图必须目检裁切，不能只核图义"], [0, 1, 2]), (["Story 中的图必须目检裁切，不要只检查图义"], [0, 1, 2]),
+            (["流程图不能只核图义，必须目检"], [0, 1]), (["不需要检查代码但必须目检 Story 图裁切"], [0, 1, 2]),
+            *((["Story 中的图必须目检裁切", t], [0, 1, 2]) for t in ("不能只核图义", "不要只检查图义", "不得只核图义", "不应只核图义", "别只核图义")),
+            *(([t], [0, 1, 2]) for t in ("Story 中的图必须目检裁切，不应该只核图义", "不需要检查代码但要目检 Story 图裁切", "Story 中的图必须目检裁切但不用查看代码",
+                                         "Story 中的图必须目检裁切，不能仅仅核图义", "Story 中的图必须目检裁切，并非只核图义", "Story 中的图不但要目检裁切，而且要核对遮挡")),
+            (["Story 中的图必须目检裁切", "更正：流程图和时序图分别只核图义"], []))]
+        # 第 2 张图的标题写着“取消流程图”，可以单独点名
+        cases = [([diagrams[0], "# 取消流程图\n" + diagrams[1], "# 其他\n" + diagrams[2]], said, want) for _, said, want in cases]
+        cases += [(flow_state, *c) for c in (
+            (["Story 的流程图需要目检裁切，状态图只核图义。"], [0]), (["请目检流程图有无裁切，状态图不用看裁切。"], [0]), (["Story 流程图和状态图都要视觉还原原型。"], [0, 1]),
+            (["请核对 Story 中的每张图是否与原型视觉一致。"], [0, 1]), (["不需要对 Story 的图进行目检裁切。"], []), (["无需验证应用页面，" + both + "。"], [0, 1]),
+            ([both + "，无需验证应用页面。"], [0, 1]), (["Story 的图要目检裁切，没问题就可以归档。"], [0, 1]), (["请目检流程图，不用看裁切。"], []), (["请目检流程图裁切和遮挡，不用看裁切。"], [0]))]
+        out = native(self.root, """
+          import(require('node:url').pathToFileURL(path.join(projectRoot, args[0]))).then(({ describeStory }) => console.log(JSON.stringify(
+            JSON.parse(fs.readFileSync(args[1], 'utf8')).map(([body, said]) => {
+              const res = describeStory({ storyText: body.join('\\n\\n'), storyPath: 'AR/story.md', userMessages: said.map((text, i) => ({ id: 'm' + i, text })) });
+              return { hit: res.subjects.flatMap((s, i) => (s.display_required ? [i] : [])), why: res.subjects.flatMap(s => s.requirements), gaps: res.findings.map(f => f.problem) };
+            }))));
+        """, f"{self.CORE}/story-check.mjs", str(self.root / self.put("cases.json", json.dumps([[b, s] for b, s, _ in cases], ensure_ascii=False))["path"]))
+        for (_, said, want), got in zip(cases, out):
+            self.assertEqual(want, got["hit"], said)
+            self.assertTrue(all("用户消息 m" in w for w in got["why"]))
+        # 点了名却没有这种图，规则要求看却一张都没有：报缺口，不交空清单
+        self.put(self.STORY, DRAFT)
+        named = self.describe(user_messages=[{"id": "m1", "text": "请目检时序图有无裁切"}])
+        self.assertEqual(["missing_evidence"], [f["kind"] for f in named["findings"]])
+        self.assertIn("要求目检时序图", named["findings"][0]["problem"])
+        self.put(self.STORY, re.sub(r"(?:```|~~~)mermaid[\s\S]*?(?:```|~~~)\s*", "", DRAFT))
+        self.assertIn("稿件里没有正式图", str(self.describe(display_required=True)["findings"]))
+        self.assertEqual([], self.describe()["findings"], "没有显示要求的无图稿是合法稿")
+
+    def test_an_unsafe_picture_stops_the_whole_write(self):
+        from test_figure_view import svg
+        src = f"{self.HOME}/story-src/figures"
+        self.put(f"{src}/bad.svg", svg('<script>1</script>')), self.put(f"{src}/bad.mmd", "flowchart LR\nA-->B\n"), self.put(f"{src}/good.svg", svg('<text>once = 1</text>'))
+        for name in "abc":
+            self.put(f"材料/{name}.csv", name)
+        att = lambda *names: [f"{self.HOME}/attachments/{n}" for n in names]
+        for inputs, outputs in (([f"{src}/bad.svg"], att("bad.svg")), ([f"{src}/bad.svg", f"{src}/bad.mmd"], att("bad.svg")),
+                                (["材料/a.csv", f"{src}/bad.svg", "材料/b.csv", "材料/c.csv"], att("a.csv", "bad.svg", "b.csv", "c.csv"))):
+            self.assertEqual("invalid_svg_source", self.tool(inputs, outputs)["reason"])
+            self.assertFalse((self.root / self.HOME / "attachments").exists(), "任何一件不合格，整次不写")
+        self.assertEqual("success", self.tool(["材料/a.csv", f"{src}/good.svg", "材料/b.csv"], att("a.csv", "good.svg", "b.csv"))["status"])
+        self.assertEqual((self.root / src / "good.svg").read_bytes(), (self.root / att("good.svg")[0]).read_bytes())
+        self.assertEqual("empty_input", self.tool(["材料/a.csv", self.put("材料/空.csv", "")["path"]], att("d.csv", "e.csv"))["reason"])
+        self.assertFalse((self.root / att("d.csv")[0]).exists(), "核完全部输入再写，不留半批")
+
+    def number(self, chapter6):
+        self.put(self.STORY, DRAFT.replace("## 6. 功能说明\n返回首页立即请求，刷新中保留旧值。", "## 6. 功能说明\n" + chapter6))
+        before = (self.root / self.STORY).read_bytes()
+        checked = self.check()
+        self.assertEqual(before, (self.root / self.STORY).read_bytes(), "检查不改稿")
+        return checked
+
+    def test_a_group_left_unnumbered_is_reported_and_filled_in_one_go(self):
+        missing = lambda res: [p for p in res["problems"] if "都没有编号" in p]
+        tidy = lambda: self.tool([self.STORY], [self.STORY])
+        text = lambda: (self.root / self.STORY).read_text(encoding="utf8")
+        # 三级整组漏号、部分漏号、增删后错序都报错；整理一次写全，再跑没有差异
+        for body, count in (("### 发起\n甲。\n### 展示\n乙。\n", 1), ("### 6.1 发起\n甲。\n### 展示\n乙。\n", 0), ("### 6.1 发起\n甲。\n### 6.3 展示\n乙，见 [发起](#61-发起)。\n", 0)):
+            res = self.number(body)
+            self.assertFalse(res["ok"])
+            self.assertEqual(count, len(missing(res)), res["problems"])
+            self.assertEqual("success", tidy()["status"])
+            self.assertIn("### 6.1 发起", text())
+            self.assertIn("### 6.2 展示", text())
+            again = tidy()
+            self.assertIn("没有改动", again["observations"][0])
+            self.assertTrue(self.check()["ok"])
+        self.assertTrue(self.number("返回首页立即请求。\n")["ok"], "只有段落的短章合法")
+
+        # 四级整组无号：被链接指到就是独立小节，要编号；否则只请作者确认，字节不动
+        plain = "### 6.1 发起\n#### 条件\n甲。\n#### 例外\n乙。\n"
+        res = self.number(plain)
+        self.assertTrue(res["ok"], res["problems"])
+        self.assertEqual(["条件", "例外"], res["confirm_headings"][0]["headings"])
+        kept = text()
+        self.assertIn("请确认是否为独立小节", str(tidy()["observations"]))
+        self.assertEqual(kept, text())
+        res = self.number(plain + "详见 [例外](#例外)。\n")
+        self.assertEqual(1, len(missing(res)), res["problems"])
+        self.assertEqual("success", tidy()["status"])
+        self.assertIn("#### 6.1.1 条件", text())
+        self.assertIn("[例外](#612-例外)", text())
+        # 作者给第一个写上编号，再整理一次同组补齐
+        self.number(plain.replace("#### 条件", "#### 6.1.1 条件"))
+        self.assertEqual("success", tidy()["status"])
+        self.assertIn("#### 6.1.2 例外", text())
+        # 有定不下来的链接就一处也不写
+        self.number("### 发起\n#### 条件\n甲。\n### 展示\n#### 条件\n乙，见 [条件](#条件)。\n")
+        kept = text()
+        stop = tidy()
+        self.assertEqual("numbering_undecided", stop["reason"])
+        self.assertIn("对得上多节", stop["unlock_condition"])
+        self.assertEqual(kept, text())
+
+    def test_a_local_check_stays_inside_this_ticket(self):
+        self.put("02-Feature/pay.ts", "secret source")
+        self.put("doc/features/OTHER/AR/story.md", "other ticket")
+        self.put(self.STORY, DRAFT + "\n见 [源码](../../../../02-Feature/pay.ts)、[别的单](../../OTHER/AR/story.md)。\n[断链](attachments/gone.csv)\n")
+        reads = native(self.root, """
+          const seen = [], real = fs.readFileSync;
+          fs.readFileSync = (f, ...rest) => { if (typeof f !== 'number') seen.push(String(f)); return real(f, ...rest); };
+          require('node:module').syncBuiltinESMExports();
+          import(require('node:url').pathToFileURL(path.join(projectRoot, args[0]))).then(({ checkFile }) => {
+            const res = checkFile({ root: projectRoot, feature: args[1], storyPath: path.join(projectRoot, args[2]), featureRel: 'doc/features/' + args[1] }, []);
+            console.log(JSON.stringify({ res, seen }));
+          });
+        """, f"{self.CORE}/story-check.mjs", self.FID, self.STORY)
+        self.assertEqual(["02-Feature/pay.ts", "doc/features/OTHER/AR/story.md"], [u["path"] for u in reads["res"]["unverified"]])
+        self.assertEqual(["gone.csv"], [p.split("attachments/")[1][:8] for p in reads["res"]["problems"]])
+        self.assertFalse([f for f in reads["seen"] if "pay.ts" in f or "OTHER" in f], "范围外的目标不读字节")
+
+    def test_parsing_reads_only_signed_files_and_declared_code(self):
+        from test_figure_view import svg
+        flow = self.put(f"{self.HOME}/figures/publish/flow.svg", svg())["path"]
+        self.put(f"{self.HOME}/attachments/unsigned.png", b"\x89PNG\r\n\x1a\n")
+        self.put(self.STORY, DRAFT + "\n![流程](figures/publish/flow.svg)\n![没签入](attachments/unsigned.png)\n")
+        manifest = yaml.safe_load((self.root / "doc/extensions/devops/manifest.yaml").read_text(encoding="utf8"))
+        declared = {f"doc/extensions/devops/{rel}" for rel in manifest["bindings"]["story-write-knowledge"]["description_inputs"]}
+        entry = f"{self.HOOKS}/story-describe.mjs"
+        # 静态导入闭包就是声明的依赖
+        closure, todo = set(), [entry]
+        while todo:
+            rel = todo.pop()
+            for ref in re.findall(r"""from\s+['"](\.[^'"]+)['"]""", (self.root / rel).read_text(encoding="utf8")):
+                hit = (self.root / rel).parent.joinpath(ref).resolve().relative_to(self.root.resolve()).as_posix()
+                if hit not in closure:
+                    closure.add(hit)
+                    todo.append(hit)
+        self.assertEqual(declared, closure)
+        payload = self.put("payload.json", json.dumps({"project_root": str(self.root), "scope_sha256": "x", "document": self.signed(self.STORY)[0], "resources": self.signed(flow)}))["path"]
+        run = native(self.root, """
+          const { pathToFileURL } = require('node:url');
+          const cp = require('node:child_process'), seen = [], ran = [], payload = JSON.parse(fs.readFileSync(args[1], 'utf8'));
+          import(pathToFileURL(path.join(projectRoot, args[0]))).then(async ({ default: describe }) => {
+            for (const name of ['readFileSync', 'openSync', 'readdirSync', 'opendirSync', 'createReadStream']) { const real = fs[name]; fs[name] = (f, ...rest) => { if (typeof f !== 'number') seen.push(String(f)); return real(f, ...rest); }; }
+            for (const name of ['spawnSync', 'spawn', 'execFileSync', 'execSync']) { const real = cp[name]; cp[name] = (...a) => { ran.push(String(a[0])); return real(...a); }; }
+            require('node:module').syncBuiltinESMExports();
+            const res = await describe(payload);
+            console.log(JSON.stringify({ status: res.status, gaps: res.findings.map(f => f.kind), seen, ran }));
+          });
+        """, entry, str(self.root / payload))
+        self.assertEqual(("success", ["missing_evidence"], []), (run["status"], run["gaps"], run["ran"]))
+        allowed = {(self.root / p).resolve() for p in (self.STORY, flow)}
+        self.assertEqual(allowed, {Path(p).resolve() for p in run["seen"]})
+
+    def test_a_drifted_diagram_comes_with_both_ready_made_commands(self):
+        self.put(self.STORY, DRAFT)
+        view = lambda *a: json.loads(subprocess.run(["node", str(self.root / self.CORE / "story-cli.mjs"), "view", "--feature", self.FID, "--project-root", str(self.root), *a],
+                                                    cwd=self.root, capture_output=True, text=True, encoding="utf8").stdout)
+        view("--mode", "prepare")
+        [mmd] = (self.root / self.HOME / "story-src/figures").glob("*.mmd")
+        mmd.write_text("flowchart LR\nX-->Y\n", encoding="utf8")
+        [drift] = self.check()["figure_drift"]
+        self.assertEqual([drift], view("--mode", "status")["figure_drift"])
+        mirror = drift["sync_commands"]["mirror"]
+        run = subprocess.run(["node", str(self.root / self.CORE / "story-cli.mjs"), *mirror, "--project-root", str(self.root)], cwd=self.root, capture_output=True, text=True, encoding="utf8")
+        self.assertEqual(0, run.returncode, run.stdout)
+        self.assertIn("X-->Y", (self.root / self.STORY).read_text(encoding="utf8"))
+        self.assertNotIn("figure_drift", self.check())

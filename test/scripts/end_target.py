@@ -6,11 +6,11 @@
 |---|---|
 | source_only | 本次受理或 init 交回可读实物，逐件验摘要，旧单、工程和系统无越界变化 |
 | blueprint | 蓝图已准入，评审投影与这一版有效；不要求 Story 或施工单位 |
-| design_handoff | 蓝图已准入，至少一个活动施工单位，且每个都被原生判为可施工；不要求施工 |
-| delivery | 仅认同次原请求的 Maison 3.1 正式工程交付：初始设计投影 `complete=true`、`status=COMPLETED`、`next_action=delivery_completed`（排除只设计、只验、受阻和旧候选），对应工作单元和组合结论均有实际验收原件且无 counterexample / missing_evidence / 阻断质量缺陷；无蓝图/无拆分时按真实适用范围核（不签 B7、B8 或受管 I8） |
+| design_handoff | 蓝图已准入，至少一个活动施工单位；不要求施工 |
+| delivery | 宿主说这张原请求整单已完成，且它办的就是工程交付（只设计、只取件、只验证都不算） |
 | story | 脱离旧 `state.json`：`delivery: local` 只读核 `AR/story.md` 存在非空且 `story-cli check --json` 通过（并显式标注 `review_verified: false | true`）；`delivery: submitted` 另核 `AR/story-src/publish.json` 最后确认读回、模拟需求系统正文与当前 `AR/story.md` SHA-256 三方一致 |
 
-原生事实由 `observe_target.mjs` 只读取得（零写盘）；本模块只报事实与缺口。
+原生事实由 `observe_target.mjs` 只问宿主公开读口取得（零写盘），回件原文随结果交回；本模块只报事实与缺口。
 """
 from __future__ import annotations
 
@@ -92,21 +92,34 @@ def responsible_phases(end_at: dict, start_phase: str = "intake") -> tuple[str, 
     return PHASES
 
 
+def ask_host(root: Path, *queries: dict) -> list[dict]:
+    """向被测工程的宿主公开读口问几件事，回件原样交回；读口不在时逐条回 `unavailable`。"""
+    ask = """
+    const [root, queries] = process.argv.slice(1);
+    let read;
+    try { const api = require(require('node:path').join(root, 'framework/harness/extension-read.cjs')); if (api.apiVersion === 1) read = q => api.read(root, q); } catch {}
+    process.stdout.write(JSON.stringify(JSON.parse(queries).map(q => (read ? read(q) : { status: 'unavailable', reason: '宿主公开只读接口不可用' }))));
+    """
+    proc = subprocess.run(["node", "-e", ask, str(root), json.dumps(queries)], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
+    try:
+        return json.loads(proc.stdout)
+    except ValueError:
+        return [{"status": "unavailable", "reason": (proc.stderr or proc.stdout).strip()[-400:]}] * len(queries)
+
+
 def observe_native(
     root: Path,
     blueprint: str,
     phases: tuple[str, ...],
-    settle: bool = False,
     *,
     feature: str | None = None,
     run_id: str | None = None,
     source_requests: tuple[str, ...] = (),
     publication_requests: tuple[str, ...] = (),
-    story_initiated: bool = False,
-    expected_results: list[str] | tuple[str, ...] | None = None,
+    source_only: bool = False,
 ) -> dict:
-    """蓝图、原生 goal-status 投影与活动施工单位的只读事实。起不来时如实报，不伪造已完成。"""
-    extra: list[str] = []
+    """原请求、蓝图与活动施工单位的只读事实。起不来时如实报，不伪造已完成。"""
+    extra: list[str] = ["--source-only"] if source_only else []
     if feature:
         extra.extend(["--feature", feature])
     if run_id:
@@ -115,14 +128,9 @@ def observe_native(
         extra.extend(["--source-request", request])
     for request in publication_requests:
         extra.extend(["--publication-request", request])
-    if story_initiated:
-        extra.append("--story-initiated")
-    if expected_results:
-        extra.extend(["--expected-results", ",".join(str(x) for x in expected_results if str(x).strip())])
     proc = subprocess.run(
         [
             "node", str(HERE / "observe_target.mjs"), str(root), blueprint, ",".join(phases),
-            *(["--settle"] if settle else []),
             *extra,
         ],
         capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600,
@@ -157,11 +165,6 @@ def blueprint_of(root: Path, features_dir: str, feature: str, case: dict | None 
 
 def _sha256_hex(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
-
-
-def system_requirement(feature: str) -> bool:
-    """只有 AR 开头的需求挂在需求系统上。"""
-    return str(feature).startswith("AR")
 
 
 def story_delivery(root: Path, features_dir: str, feature: str, story_build: str,
@@ -250,10 +253,11 @@ def story_submitted(
     *,
     story_build: str | None = None,
     native_publication: dict | None = None,
+    case: dict | None = None,
 ) -> list[str]:
-    """脱离 `state.json`：按同一请求与同一业务根核 `AR/story-src/publish.json` 最后确认读回、模拟需求系统正文与当前 `AR/story.md` SHA-256 三方一致。只读。"""
-    if not system_requirement(feature):
-        return [f"{feature} 是本地需求（只有 AR 开头的需求挂在需求系统上）：送审终点只对系统单成立"]
+    """是不是系统单只看 Case 声明的 `system`，不看单号长什么样；没给 Case 就直接核三方原件。脱离 `state.json`：按同一请求与同一业务根核 `AR/story-src/publish.json` 最后确认读回、模拟需求系统正文与当前 `AR/story.md` SHA-256 三方一致。只读。"""
+    if case is not None and case.get("system") is not True:
+        return [f"{feature} 是本地需求（Case 没有声明 system: true）：送审终点只对系统单成立"]
     pub = native_publication if isinstance(native_publication, dict) else None
     req_rel = pub.get("request_file") if pub and isinstance(pub.get("request_file"), str) and pub.get("request_file").strip() else None
     out_root_rel = pub.get("output_root") if pub and isinstance(pub.get("output_root"), str) and pub.get("output_root").strip() else None
@@ -272,19 +276,25 @@ def story_submitted(
         return [f"读不出 AR/story.md（{exc}）"]
     story_sha = _sha256_hex(story_bytes)
     cli = root / (story_build or "doc/extensions/devops/base/skills/story/scripts/core/story-cli.mjs")
-    status_cmd = ["node", str(cli), "publish", "--status", "--feature", feature, "--project-root", str(root)]
-    if req_rel:
-        status_cmd.extend(["--request-file", req_rel])
+
+    def sheet(request: str | None) -> dict[str, Any]:
+        cmd = ["node", str(cli), "publish", "--status", "--feature", feature, "--project-root", str(root), *(["--request-file", request] if request else [])]
+        return json.loads(subprocess.run(cmd, capture_output=True, timeout=30, cwd=root, check=True).stdout)
+
     try:
-        proc = subprocess.run(status_cmd, capture_output=True, timeout=30, cwd=root, check=True)
-        status = json.loads(proc.stdout)
+        status = sheet(req_rel)
         arch = status.get("last_confirmed") or {}
+        # 没指明原请求、按单号又定不下来的，用这次归档自己记着的那一张
+        own = arch.get("request_file") or (arch.get("payload") or {}).get("request_file")
+        if own and not req_rel and not status.get("request_file"):
+            status = sheet(own)
+            arch = status.get("last_confirmed") or {}
         if status.get("pending") or arch.get("kind") != "archive":
             return ["本单没有已确认的归档或仍有待核写入"]
+        # 旧操作办完、正文没变都不等于现在这一组送到了：正式清单增减换版、改了用途或原件、读不到清单，都由产品如实说明
+        differs = [] if status.get("matches_readback") is True else [f"核清的那次归档不是现在这一组：{'、'.join(status.get('readback_changes') or ['产品没有确认'])}"]
     except (OSError, ValueError, subprocess.SubprocessError, AttributeError) as exc:
         return [f"无法核实渠道历史 {exc}"]
-    if not arch.get("completed_at"):
-        return ["publish.json archive.completed_at 为空：远端未全部读回确认"]
     items = arch.get("items") or {}
     if not isinstance(items, dict) or "AR-design.md" not in items:
         return ["publish.json archive.items 缺 Story 正文 AR-design.md：不算送到"]
@@ -293,24 +303,23 @@ def story_submitted(
     local_sha = entry.get("local_sha256")
     expected_remote_doc_sha = entry.get("expected_remote_body_sha256") or story_sha
     readback_sha = (entry.get("readback") or {}).get("sha256")
-    missing: list[str] = []
+    missing: list[str] = differs
     if local_sha != story_sha or readback_sha != expected_remote_doc_sha:
         missing.append(f"publish.json 中 AR-design.md 的本地或读回摘要与当前正文（{story_sha[:16]}）不符")
 
-    # R10：应传附件只按原生声明与获准目标定，不把渠道自报多传项并入应传集，缺失本地原件绝不回退到渠道自报摘要
-    expected_atts: dict[str, dict[str, Any]] = {}
-    for att in (pub.get("attachments") if pub and isinstance(pub.get("attachments"), list) else []):
-        rname = str((att or {}).get("remote_name") or "").strip()
-        if rname:
-            expected_atts[rname] = att
-    # 兼容独立归档无原生 pub 声明时：若正文自身绑定了受核 design-review.md（且处于 archive_selection 中），仅按已核蓝图评审投影核对；
-    # 渠道里额外出现的其他附件一律单列为渠道多报项，不混入应传集。
-    channel_extra_atts = sorted(
-        rname for rname in items.keys()
-        if rname != "AR-design.md" and rname not in expected_atts
-    )
-    if channel_extra_atts:
-        missing.append(f"publish.json 存在未在原生声明中授权的渠道多报附件：{'、'.join(channel_extra_atts)}")
+    # 应传的件由两处签入：原生声明的附件，和这次操作记下用途的每一件。账上或平台上多出来的都算多传，
+    # 缺本地原件时不回退到渠道自报的摘要
+    def local_file(row: dict[str, Any]) -> Path:
+        return ((root if row.get("local_path_base") == "project_root" else feature_root) / str(row.get("local_path") or "")).resolve()
+
+    sent = {name: row or {} for name, row in items.items() if name != "AR-design.md"}
+    declared = {str(att["remote_name"]).strip(): att for att in ((pub or {}).get("attachments") or []) if (att or {}).get("remote_name")}
+    used = {(root / str(use["path"])).resolve(): str(use["path"]) for use in arch.get("attachment_uses") or []}
+    expected_atts = {name: declared.get(name) or {} for name in sorted({*declared, *(n for n, row in sent.items() if local_file(row) in used)})}
+    for file in sorted(set(used) - {local_file(row) for row in sent.values()}):
+        missing.append(f"操作签入的附件 {used[file]} 没有发送记录：少传")
+    if extra := sorted(set(sent) - set(expected_atts)):
+        missing.append(f"publish.json 存在没有签入的渠道多报附件：{'、'.join(extra)}")
 
     if system_dir is None:
         missing.append("没有独立需求系统（STORY_REQUIREMENT_SYSTEM_DIR 未设）：无法三方核实远端正文与附件")
@@ -324,43 +333,35 @@ def story_submitted(
         if _sha256_hex(remote_body) != expected_remote_doc_sha:
             missing.append("需求系统上的正文（design.md）与预期远端正文 SHA-256 不一致：归档不一致（mismatch）")
 
-    for rname, att in sorted(expected_atts.items()):
-        if rname not in items:
-            missing.append(f"publish.json archive.items 缺少应传附件 {rname}：不算整单送到")
+    if isinstance(arch.get("baseline_scope"), dict):
+        before = {a.get("remote_name") for a in arch["baseline_scope"].get("attachments") or []}
+        folder = ticket / "attachments"
+        if extra := sorted({p.name for p in folder.iterdir()} - set(sent) - before if folder.is_dir() else ()):
+            missing.append(f"需求系统上有这次没有签入的附件：{'、'.join(extra)}，多传")
+
+    # 只为那一次临时点名的件不成为以后的义务：本地原件后来改了、删了都不影响，只核平台上还是不是当时传的那一份
+    formal = {str(row.get("path")) for row in arch["formal"]} if isinstance(arch.get("formal"), list) else None
+    for rname, att in expected_atts.items():
+        row = sent.get(rname)
+        if row is None:
+            missing.append(f"publish.json archive.items 缺少应传附件 {rname}：少传，不算整单送到")
             continue
-        a_entry = items.get(rname) or {}
-        if rname == "design-review.md":
-            proj_path = root / features_dir / feature / "blueprint" / "component-blueprint.review.md"
-            if not proj_path.is_file():
-                proj_path = feature_root / "blueprint" / "component-blueprint.review.md"
-            try:
-                expected_sha = _sha256_hex(proj_path.read_bytes())
-            except OSError as exc:
-                missing.append(f"发布记录包含设计参考附件，但读不出 blueprint/component-blueprint.review.md（{exc}）")
-                continue
-        else:
-            att_path = None
-            raw_path = att.get("path")
-            if isinstance(raw_path, str) and raw_path.strip():
-                cand = (root / raw_path) if (root / raw_path).is_file() else (feature_root / raw_path)
-                if cand.is_file():
-                    att_path = cand
-            if att_path is None:
-                missing.append(f"应传附件 {rname} 缺少可读本地原件（{raw_path or '未声明路径'}），拒绝回退到渠道自报摘要")
-                continue
-            expected_sha = _sha256_hex(att_path.read_bytes())
-            declared_sha = att.get("sha256")
-            if declared_sha and declared_sha != expected_sha:
-                missing.append(f"应传附件 {rname} 本地原件摘要（{expected_sha[:16]}）与原生声明摘要（{str(declared_sha)[:16]}）不符")
-        if a_entry.get("local_sha256") != expected_sha or (a_entry.get("readback") or {}).get("sha256") != expected_sha:
-            missing.append(f"publish.json 中附件 {rname} 的本地或读回摘要与原件（{str(expected_sha)[:16]}）不符")
-        remote_att_path = ticket / "attachments" / rname
+        once = formal is not None and row.get("local_path") not in formal
+        original = local_file(row) if row.get("local_path") else (root / str(att.get("path") or "")).resolve()
+        if not once and not original.is_file():
+            missing.append(f"应传附件 {rname} 缺少可读本地原件（{row.get('local_path') or att.get('path') or '未声明路径'}），拒绝回退到渠道自报摘要")
+            continue
+        expected_sha = str(row.get("local_sha256")) if once else _sha256_hex(original.read_bytes())
+        if att.get("sha256") not in (None, expected_sha):
+            missing.append(f"应传附件 {rname} 本地原件摘要（{expected_sha[:16]}）与原生声明摘要（{str(att['sha256'])[:16]}）不符")
+        if row.get("local_sha256") != expected_sha or (row.get("readback") or {}).get("sha256") != expected_sha:
+            missing.append(f"publish.json 中附件 {rname} 的本地或读回摘要与原件（{expected_sha[:16]}）不符")
         try:
-            remote_att_bytes = remote_att_path.read_bytes()
+            remote_bytes = (ticket / "attachments" / rname).read_bytes()
         except OSError:
             missing.append(f"需求系统上缺少应传附件 attachments/{rname}（mismatch）")
         else:
-            if _sha256_hex(remote_att_bytes) != expected_sha:
+            if _sha256_hex(remote_bytes) != expected_sha:
                 missing.append(f"需求系统上附件 attachments/{rname} 与原件 SHA-256 不一致（mismatch）")
     return missing
 
@@ -373,7 +374,7 @@ def phase_state(phase: str, native: dict) -> tuple[str, list[str]]:
     """一个施工单位一个 3.1 作者方法的原生事实 → `(结论, 缺口)`。"""
     kind = native.get("kind")
     if kind == "author":
-        return ("closed", []) if native.get("accepted") else ("open", ["本次作者工作尚未通过工作单元验收"])
+        return ("closed", []) if native.get("accepted") else ("open", ["本次作者工作尚未被宿主采信"])
     if kind == "tool":
         return ("closed", []) if native.get("successful") else ("open", [f"{phase} 当前候选的检查未通过"])
     if kind in ("not_applicable", "not_in_scope"):
@@ -457,9 +458,16 @@ def current_handoff(events_path: Path, feature: str) -> tuple[str | None, list[t
     return run_id, batches
 
 
+def _ticket_inbox(root: Path, features_dir: str, feature: str, directory: str) -> Path:
+    """单目录和它的收件箱是同一张单，统一记成收件箱；其余目录原样。"""
+    home, at = (root / features_dir / feature).resolve(), (root / directory).resolve()
+    return home / "inbox" if at in (home, home / "inbox") else at
+
+
 def _init_source(root: Path, features_dir: str, cmd: list[str], feature: str,
-                 data: dict) -> tuple[str, Path | None, Path]:
-    """与 init 的位置实参和显式编号交叉核实，目录只提供末段身份。"""
+                 data: dict, case: dict | None) -> tuple[str, Path | None, Path]:
+    """与 init 的位置实参和显式编号交叉核实，目录只提供末段身份。单号归属取 Case 声明，没有 Case 才信回件自报。"""
+    system = data.get("mode") == "system" if case is None else case.get("system") is True
     args = iter(cmd[2:])
     locator = _argument(cmd, "--feature")
     if not locator:
@@ -472,28 +480,30 @@ def _init_source(root: Path, features_dir: str, cmd: list[str], feature: str,
         raise ValueError("init 缺少编号或目录")
     explicit = _argument(cmd, "--source-dir")
     direct = (explicit == locator if explicit else
-              "/" in locator or (not locator.startswith("AR") and (root / locator).exists()))
-    subject = (root / locator).resolve().name if direct else locator
+              "/" in locator or (not system and (root / locator).exists()))
+    inbox = (root / features_dir / feature).resolve() / "inbox"
+    alias = direct and _ticket_inbox(root, features_dir, feature, locator) == inbox
+    subject = feature if alias else (root / locator).resolve().name if direct else locator
     output = _argument(cmd, "--out")
     if not data:
         raise ValueError(f"缺少 init {locator} 的完整回件")
     dir_only_with_out = bool(direct and not explicit and output and data.get("feature") is None)
     if subject != feature or (not dir_only_with_out and data.get("feature") != feature):
         raise ValueError(f"本次 init 身份不符：实参 {locator}，回件 {data.get('feature')}，本单 {feature}")
-    if data.get("locator", locator).replace("\\", "/") != locator:
+    if data.get("locator", locator).replace("\\", "/") not in ((locator, feature) if alias else (locator,)):
         raise ValueError("取件回件来源与实参不符")
     project = _argument(cmd, "--project-root")
     if project and (root / project).resolve() != root.resolve():
         raise ValueError("取件工程与本次工作区不符")
     directory = explicit or (locator if direct else None)
-    mode = "system" if not directory and feature.startswith("AR") else "local"
+    mode = "system" if not directory and system else "local"
     if data.get("mode") != mode:
         raise ValueError("取件渠道与本次指认不符")
-    source = (root / directory if directory else root / features_dir / feature / "inbox").resolve()
+    source = _ticket_inbox(root, features_dir, feature, directory) if directory else inbox
     return mode, (root / output).resolve() if output else None, source
 
 
-def _requested_sources(root: Path, feature: str, evidence: dict) -> set[Path]:
+def _requested_sources(root: Path, features_dir: str, feature: str, evidence: dict) -> set[Path]:
     """只认真实请求原件中逐条明确给出的取件命令。口头取舍留给观察者。"""
     required = set()
     for request in evidence.get("initial_requests", []):
@@ -506,15 +516,15 @@ def _requested_sources(root: Path, feature: str, evidence: dict) -> set[Path]:
                 continue
             directory = _argument(cmd, "--source-dir")
             if directory and cmd[2] == feature:
-                required.add((root / directory).resolve())
-            elif "/" in cmd[2] and Path(cmd[2]).name == feature:
-                required.add((root / cmd[2]).resolve())
+                required.add(_ticket_inbox(root, features_dir, feature, directory))
+            elif "/" in cmd[2] and feature in Path(cmd[2]).parts[-2:]:
+                required.add(_ticket_inbox(root, features_dir, feature, cmd[2]))
     return required
 
 
 def _evaluate_source_only(root: Path, features_dir: str, feature: str, before: dict | None,
                           batches: list, system: Path | None, native: dict, run_id: str | None,
-                          evidence: dict) -> tuple[bool, list[str], dict]:
+                          evidence: dict, case: dict | None = None) -> tuple[bool, list[str], dict]:
     problems = list(native.get("problems") or [])
     if native.get("framework_verified") is not True:
         problems.append("隔离包身份未核")
@@ -526,7 +536,7 @@ def _evaluate_source_only(root: Path, features_dir: str, feature: str, before: d
     before = before or {}
     changed = {k for k in before.keys() | after.keys() if before.get(k) != after.get(k)}
     accepted, pending, allowed = {}, {}, set()
-    required = _requested_sources(root, feature, evidence)
+    required = _requested_sources(root, features_dir, feature, evidence)
     uncertain = set()
 
     def checked(filename, sha, *, allow_empty=False):
@@ -543,7 +553,7 @@ def _evaluate_source_only(root: Path, features_dir: str, feature: str, before: d
         try:
             paths = []
             if cmd[:2] == ["story-cli.mjs", "init"]:
-                key = _init_source(root, features_dir, cmd, feature, data)
+                key = _init_source(root, features_dir, cmd, feature, data, case)
                 output = key[1]
                 dest = (root / data["destination"]).resolve().relative_to(root.resolve()).as_posix()
                 if output:
@@ -579,8 +589,8 @@ def _evaluate_source_only(root: Path, features_dir: str, feature: str, before: d
                 if data.get("type") != "design_source_prepared" and data.get("status") != "PREPARED":
                     raise ValueError("未取得本轮原生取件成功回件")
                 src = data["external_source"]
-                verified = next((item for item in native.get("sources", [])
-                                 if item["request_file"] == data["request_file"] and item["external_source"] == src), None)
+                verified = next((item for item in native.get("sources", []) if item["request_file"] == data["request_file"]
+                                 and all(item["external_source"].get(k) == src.get(k) for k in ("plugin_id", "locator", "materialization"))), None)
                 if not verified:
                     raise ValueError("取件回件与原生签收不符")
                 dest = Path(src["materialization"]).parent.as_posix()
@@ -621,7 +631,9 @@ def _evaluate_source_only(root: Path, features_dir: str, feature: str, before: d
     for (mode, _, source), (_, data) in accepted.items():
         if mode != "local":
             continue
-        if not source.exists():
+        home = (root / features_dir / feature).resolve()
+        ticket = source == home / "inbox"      # 按单取件时直放原稿以 direct/ 开头，相对单目录
+        if not (home if ticket else source).exists():
             problems.append(f"取件实参与现有目录不符：{source}")
             continue
         # JSON 的 origin 对应原件相对路径。Word 抽出的图片另由原件和回件中的图摘要核实。
@@ -629,8 +641,9 @@ def _evaluate_source_only(root: Path, features_dir: str, feature: str, before: d
         for row in [*data["items"], *data["images"]]:
             if not row.get("origin") or row["origin"].startswith(tuple(docs)):
                 continue
-            actual = source if source.is_file() else (source / row["origin"]).resolve()
-            if not actual.is_relative_to(source) or not actual.is_file():
+            base, rel = (home, row["origin"][7:]) if ticket and row["origin"].startswith("direct/") else (source, row["origin"])
+            actual = source if source.is_file() else (base / rel).resolve()
+            if not actual.is_relative_to(base) or not actual.is_file():
                 problems.append("原件不在本次来源目录：" + row["origin"])
             else:
                 try:
@@ -656,92 +669,27 @@ def _evaluate_source_only(root: Path, features_dir: str, feature: str, before: d
     }
 
 
-def _check_work_unit_results(label_prefix: str, disp: dict[str, Any] | None, run_id: str | None, *,
-                             parent: bool = False, direct: bool = False) -> list[str]:
-    """核查工作单元或整单 current_disposition 的实际验收原件与独核结果。"""
-    if not isinstance(disp, dict):
-        return [f"{label_prefix}缺少原生 current_disposition 核验原件"]
-    issues: list[str] = []
-    if disp.get("completionEligible") is not True:
-        reasons = [str(r) for r in (disp.get("reasons") or []) if str(r).strip()]
-        issues.append(f"{label_prefix}未通过原生完成准入（completionEligible=false）：{'；'.join(reasons) or '无细项'}")
-    results = disp.get("workUnitResults")
-    if not run_id or disp.get("run_id") != run_id:
-        issues.append(label_prefix + " 缺少原单关联的当前工作单元")
-    if not parent and (not disp.get("candidateSha256") or disp.get("verificationComplete") is not True):
-        issues.append(label_prefix + " 缺当前候选或适用验收结论")
-    if not isinstance(results, list):
-        issues.append(label_prefix + " 缺少 workUnitResults 验收原件")
-    else:
-        if not results and not direct:
-            issues.append(f"{label_prefix}的 workUnitResults 为空：缺少独立验收原件")
-        for idx, item in enumerate(results, start=1):
-            st = str((item or {}).get("status") or "unknown")
-            num = (item or {}).get("expectation_number", idx)
-            if st == "counterexample":
-                actual = str((item or {}).get("actual") or "").strip()
-                issues.append(f"{label_prefix} work-unit-verifier 存在反例（#{num} counterexample）：{actual or '未闭环'}")
-            elif st == "missing_evidence":
-                actual = str((item or {}).get("actual") or "").strip()
-                issues.append(f"{label_prefix}缺少独立验收证据（#{num} missing_evidence）：{actual or '未取证'}")
-            elif st == "satisfied" and (not item.get("actual") or not item.get("evidence")):
-                issues.append(f"{label_prefix}验收项 #{num} 没有实际结果或证据")
-            elif st != "satisfied":
-                issues.append(f"{label_prefix}验收项 #{num} 状态为 {st}（未达到 satisfied）")
-    defects = disp.get("qualityDefects")
-    if isinstance(defects, list) and defects:
-        open_defects = [d for d in defects if not (isinstance(d, dict) and d.get("held") is True)]
-        if open_defects:
-            locs = [str(d.get("location") or d.get("counterexample") or "defect") for d in open_defects[:3] if isinstance(d, dict)]
-            issues.append(f"{label_prefix}存在未关闭的独立质量缺陷（{len(open_defects)} 项）：{'；'.join(locs)}")
-    return issues
-
-
 def _evaluate_delivery(native: dict[str, Any], feature: str, run_id: str | None = None) -> tuple[bool, list[str]]:
-    """原单投影已经合入适用的组装结论。无组合承诺时父单没有独立的候选摘要。"""
+    """只认宿主对整张原请求的结论。施工单位、独立核验和反例是否闭环都已算在里面，这里不拿零件重拼。"""
     missing = list(native.get("problems") or [])
     if native.get("framework_verified") is not True:
         return False, missing or ["隔离工作区固定包身份未通过只读核验"]
     dp = native.get("delivery_projection")
     if not isinstance(dp, dict):
         return False, [*missing, f"需求 {feature} 尚未产生可核的本次原生运行投影"]
-    current = dp.get("run_id")
-    if (not run_id or dp.get("request_run_id") != run_id or not current
-            or current != native.get("run_id") or dp.get("feature") != feature):
+    if dp.get("feature") != feature or not dp.get("run_id") or (run_id and dp.get("request_run_id") != run_id):
         missing.append("缺本次原请求与正式运行身份，不能沿用其他运行")
-    end = dp.get("run_end") or {}
-    target = dp.get("completion_target") or end.get("completion_target")
-    if end.get("completion_target") in ("design", "verification", "source_only"):
-        target = end["completion_target"]
-    if target not in (None, "feature", "request", "direct"):
-        label = {"verification": "仅验证", "design": "仅设计", "source_only": "仅取件"}.get(target, "其他")
-        missing.append(f"{label} completion_target={target}，不签工程交付")
+    target = dp.get("completion_target")
+    if target != "delivery":
+        label = {"verification": "仅验证", "design": "仅设计", "source": "仅取件"}.get(target, "未知范围")
+        missing.append(f"{label}（{target}），不签工程交付")
     if dp.get("origin_gap"):
         missing.append("原始请求不可核：" + str(dp["origin_gap"]))
-    if end.get("run_id") != current or end.get("status") != "COMPLETED":
-        missing.append("本单缺少有效的工程 run_end")
-    if dp.get("status") != "COMPLETED" or dp.get("complete") is not True or dp.get("current"):
-        missing.append(f"原生交付状态为 {dp.get('status')}，未完成或仍在执行")
-    if dp.get("kind") == "initial_design_delivery":
-        if dp.get("next_action") != "delivery_completed":
-            missing.append(f"原单仍待后续动作 {dp.get('next_action')}")
-    elif dp.get("kind") != "goal_run":
-        missing.append("缺少原生交付类别")
-    missing.extend(str(issue) for issue in dp.get("issues") or [])
-    units = native.get("units") or []
-    owned = dp.get("owned_runs") or {}
-    bp = native.get("blueprint") or {}
-    if bp.get("status") not in (None, "missing") and not bp.get("admitted"):
-        missing.append("蓝图尚未准入")
-    if owned and not units:
-        missing.append("已绑定施工单元但缺少当前设计与验收原件")
-    missing.extend(_check_work_unit_results("原单", dp.get("current_disposition"), current,
-                                            parent=bool(units), direct=dp.get("direct") is True))
-    for unit in units:
-        label = "施工单位 " + str(unit.get("change_unit_id"))
-        if (unit.get("design") or {}).get("verdict") != "constructable":
-            missing.append(label + " 设计未准入")
-        missing.extend(_check_work_unit_results(label, unit.get("work_unit_evidence"), owned.get(unit["feature_id"])))
+    if dp.get("complete") is not True:
+        state = "未完成" if dp.get("complete") is False else "是否完成未知"
+        todo = [str(dp[k]) for k in ("next_action", "owner", "unlock_condition") if dp.get(k)]
+        missing.append(f"整单{state}，运行状态 {dp.get('status')}" + (f"，待办 {'；'.join(todo)}" if todo else ""))
+        missing.extend(str(issue) for issue in dp.get("issues") or [])
     return not missing, missing
 
 
@@ -764,58 +712,31 @@ def _build_neutral_next(
 
 
 def _native_business_facts(native: dict | None) -> tuple[dict[str, Any], dict[str, Any], bool]:
-    """从原生 3.1 观测投影提取业务状态与剩余工作，绝不依赖 `end_at` 或 `reached`。"""
+    """业务状态与剩余工作，绝不依赖 `end_at` 或 `reached`。宿主没给整单结论就是未知，不从别的字段补。"""
+    def unknown(reasons: list[str]):
+        return ({"state": "unknown", "unknown": True, "available": False, "source": "native_outcome", "error": "; ".join(reasons)},
+                {"known": False, "unknown": True, "has_remaining": None, "reasons": reasons}, True)
+
+    def known(done: bool, reasons: list[str], **extra: Any):
+        return ({"state": "known", "unknown": False, "available": True, "source": "native_outcome", "outcome": "complete" if done else "action",
+                 "next": "done" if done else "continue", "work_remaining": not done, **extra},
+                {"known": True, "unknown": False, "has_remaining": not done, "reasons": reasons}, False)
+
     if not isinstance(native, dict) or native.get("framework_verified") is False:
-        err = "; ".join(native.get("problems") or []) if isinstance(native, dict) else "native_facts_unavailable"
-        return (
-            {"state": "unknown", "unknown": True, "available": False, "source": "native_outcome", "error": err or "native_facts_unavailable"},
-            {"known": False, "unknown": True, "has_remaining": None, "reasons": [err or "native_facts_unavailable"]},
-            True,
-        )
+        return unknown(list((native or {}).get("problems") or []) or ["native_facts_unavailable"])
     dp = native.get("delivery_projection")
-    if isinstance(dp, dict):
-        status = str(dp.get("status") or "")
-        next_action = str(dp.get("next_action") or "")
-        complete = bool(dp.get("complete")) and status == "COMPLETED"
-        if dp.get("kind") == "initial_design_delivery":
-            complete = complete and next_action == "delivery_completed"
-        if complete:
-            return (
-                {"state": "known", "unknown": False, "available": True, "source": "native_goal_status",
-                 "status": status, "stage": dp.get("stage"), "outcome": "complete", "next": "done", "work_remaining": False},
-                {"known": True, "unknown": False, "has_remaining": False, "reasons": []},
-                False,
-            )
-        outcome = "blocked" if status in ("HALTED", "INTERRUPTED") else ("wait" if next_action in ("resume_publication",) else "action")
-        reasons = [str(x) for x in (dp.get("issues") or []) if str(x).strip()] or [f"{status}:{next_action or 'in_progress'}"]
-        return (
-            {"state": "known", "unknown": False, "available": True, "source": "native_goal_status",
-             "status": status, "stage": dp.get("stage"), "outcome": outcome, "next": next_action or "continue", "work_remaining": True},
-            {"known": True, "unknown": False, "has_remaining": True, "reasons": reasons},
-            False,
-        )
-    wr = native.get("work_remaining")
-    wr_reasons = [str(x) for x in (native.get("work_remaining_reasons") or []) if str(x).strip()]
-    if wr is False:
-        return (
-            {"state": "known", "unknown": False, "available": True, "source": "native_outcome",
-             "outcome": "complete", "next": "done", "work_remaining": False},
-            {"known": True, "unknown": False, "has_remaining": False, "reasons": []},
-            False,
-        )
-    if wr is True:
-        return (
-            {"state": "known", "unknown": False, "available": True, "source": "native_outcome",
-             "outcome": "action", "next": "continue", "work_remaining": True},
-            {"known": True, "unknown": False, "has_remaining": True, "reasons": wr_reasons or ["native_work_open"]},
-            False,
-        )
-    errs = list(native.get("problems") or []) or wr_reasons or ["native_work_remaining_unknown"]
-    return (
-        {"state": "unknown", "unknown": True, "available": False, "source": "native_outcome", "error": "; ".join(errs)},
-        {"known": False, "unknown": True, "has_remaining": None, "reasons": errs},
-        True,
-    )
+    if isinstance(dp, dict) and dp.get("complete") is not None:
+        status, action = str(dp.get("status") or ""), str(dp.get("next_action") or "")
+        if dp["complete"] is True:
+            return known(True, [], status=status)
+        waits = dp.get("owner") == "user" or action in ("await_construction_approval", "resume_publication")
+        return known(False, [str(x) for x in dp.get("issues") or [] if str(x).strip()] or [f"{status}:{action or 'in_progress'}"],
+                     status=status, outcome="wait" if waits else "blocked" if status in ("HALTED", "INTERRUPTED") else "action", next=action or "continue")
+    reasons = [str(x) for x in (native.get("work_remaining_reasons") or []) if str(x).strip()]
+    if native.get("work_remaining") is not None:
+        done = native["work_remaining"] is False
+        return known(done, [] if done else reasons or ["native_work_open"])
+    return unknown(list(native.get("problems") or []) or reasons or ["native_work_remaining_unknown"])
 
 
 def observe(
@@ -827,7 +748,6 @@ def observe(
     case: dict | None,
     story_build: str,
     start_phase: str = "intake",
-    settle: bool = True,
     system_dir: Path | None = None,
     user_choice_evidence: dict | None = None,
     run_id: str | None = None,
@@ -852,10 +772,10 @@ def observe(
         elif end_at["kind"] == "source_only":
             source_requests.append(norm_ref)
     native = observe_native(
-        root, blueprint or "", phases, settle=settle, feature=feature, run_id=run_id,
+        root, blueprint or "", phases, feature=feature, run_id=run_id,
         source_requests=tuple(source_requests),
         publication_requests=tuple(publication_requests),
-        story_initiated=end_at["kind"] == "story",
+        source_only=end_at["kind"] == "source_only",
     )
     if assembly is not None and any(not assembly.get(k) or assembly[k] != (native.get("framework_pin") or {}).get(k)
                                     for k in ("tree_oid", "release_commit", "source_commit")):
@@ -865,36 +785,12 @@ def observe(
     publish_state: dict[str, Any] = {"state": "not_applicable", "applicable": False, "status": None}
     dp = native.get("delivery_projection") if isinstance(native, dict) else None
     sp = native.get("story_publication") if isinstance(native, dict) and isinstance(native.get("story_publication"), dict) else None
-    if isinstance(dp, dict) and isinstance(dp.get("publication"), dict):
-        pub_extra: dict[str, Any] = {}
-        if sp is not None and sp.get("authoritative_completion") is True:
-            for k in ("request_file", "complete", "required", "authoritative_completion", "accepted_invocations"):
-                if k in sp:
-                    pub_extra[k] = sp[k]
-        publish_state = {"state": "known", "applicable": True, **dp["publication"], **pub_extra}
-    elif sp is not None:
-        if sp.get("state") in ("pending", "local_reviewed", "local_unreviewed", "archived", "not_required"):
-            publish_state = {
-                **sp,
-                "state": "known",
-                "publication_state": sp.get("state"),
-                "applicable": bool(sp.get("required")),
-                "status": sp.get("result_status") or sp.get("state"),
-            }
-        else:
-            publish_state = {
-                "state": "unknown",
-                "applicable": None,
-                "status": None,
-                "reason": sp.get("error") or sp.get("state") or "direct_request_unreadable",
-            }
-    elif end_at["kind"] == "delivery" and dp is None:
-        publish_state = {
-            "state": "unknown",
-            "applicable": None,
-            "status": None,
-            "reason": "no_native_delivery_projection_or_request",
-        }
+    if sp is not None and sp.get("state") in ("pending", "local_reviewed", "local_unreviewed", "archived", "not_required"):
+        publish_state = {**sp, "state": "known", "publication_state": sp["state"], "applicable": bool(sp.get("required")),
+                         "status": "local" if sp["state"].startswith("local_") else sp["state"]}
+    elif sp is not None or end_at["kind"] == "delivery":
+        publish_state = {"state": "unknown", "applicable": None, "status": None,
+                         "reason": (sp or {}).get("error") or "no_native_delivery_projection_or_request"}
 
     available_next = _build_neutral_next(
         unknown=prod_unknown,
@@ -911,7 +807,8 @@ def observe(
         "run_id": native.get("run_id") if isinstance(native, dict) else None,
         "framework_pin": native.get("framework_pin") if isinstance(native, dict) else None,
         "units": [],
-        "materials": native.get("materials") if isinstance(native, dict) else None,
+        "materials": None,
+        "host_replies": native.get("host_replies") if isinstance(native, dict) else None,
         "product_status": product_status,
         "publish_state": publish_state,
         "product_work_remaining": product_work_remaining,
@@ -925,7 +822,7 @@ def observe(
     kind = end_at["kind"]
     if kind == "source_only":
         reached, missing, mat = _evaluate_source_only(root, features_dir, feature, before, batches or [],
-                                                       system_dir, native, run_id, user_choice_evidence or {})
+                                                       system_dir, native, run_id, user_choice_evidence or {}, case)
         known = native.get("framework_verified") is True and not mat["scope_unknown"] and bool(reached or missing and batches)
         facts.update(reached=reached, missing=missing, materials=mat, unknown=not known,
                      product_status={"state": "known" if known else "unknown", "unknown": not known,
@@ -944,6 +841,7 @@ def observe(
                 root, features_dir, feature, system_dir,
                 story_build=story_build,
                 native_publication=pub_facts,
+                case=case,
             )
         else:
             missing = list(sd["problems"])
@@ -962,14 +860,11 @@ def observe(
         facts.update(engineering_completed=reached, available_next=_build_neutral_next(
             unknown=prod_unknown, product_work_remaining=product_work_remaining, product_status=product_status))
         for unit in native.get("units") or []:
-            scope = unit.get("scope") or {}
             row = {
                 "change_unit_id": unit["change_unit_id"],
                 "feature_id": unit["feature_id"],
                 "feature_path": unit.get("feature_path"),
-                "design": (unit.get("design") or {}).get("verdict"),
-                "work_unit_evidence": unit.get("work_unit_evidence"),
-                "scope": scope,
+                "activities": unit.get("activities") or [],
                 "phases": {},
             }
             for ph, pf in (unit.get("phases") or {}).items():
@@ -994,22 +889,9 @@ def observe(
     if kind == "design_handoff" and bp.get("admitted"):
         if not native.get("units"):
             missing.append(f"蓝图 {blueprint} 还没有活动施工单位：设计准备没做完")
-        for unit in native.get("units") or []:
-            verdict = (unit.get("design") or {}).get("verdict")
-            row = {
-                "change_unit_id": unit["change_unit_id"],
-                "feature_id": unit["feature_id"],
-                "feature_path": unit.get("feature_path"),
-                "design": verdict,
-                "scope": unit.get("scope"),
-                "phases": {},
-            }
-            if verdict != "constructable":
-                missing.append(
-                    f"施工单位 {unit['change_unit_id']} 设计判定为 {verdict}"
-                    f"（{'、'.join((unit.get('design') or {}).get('issues') or []) or '无细项'}）"
-                )
-            facts["units"].append(row)
+        facts["units"] = [{"change_unit_id": unit["change_unit_id"], "feature_id": unit["feature_id"],
+                           "feature_path": unit.get("feature_path"), "activities": unit.get("activities") or [], "phases": {}}
+                          for unit in native.get("units") or []]
     facts.update(reached=not missing, missing=missing)
     return facts
 

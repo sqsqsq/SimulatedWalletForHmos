@@ -5,12 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { resolveAuthorizedPath, canonicalJson, sha256Hex } from '../../../../hooks/shared/paths.mjs';
 import { resolveProjectPaths } from '../../../../hooks/shared/feature-paths.mjs';
 import { parseYaml } from '../../../../hooks/shared/yaml.mjs';
-import {
-  readManagedRunState,
-  findManagedDesignRequests,
-  readBlueprint,
-  isCompactPublicationBound,
-} from '../../../../hooks/shared/framework-access.mjs';
+import { findRequests, readActivities, readDelivery } from '../../../../hooks/shared/framework-access.mjs';
 import { updateRecord } from './update.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -34,7 +29,7 @@ const toMoment = v => {
   return Number.isNaN(ms) ? null : new Date(ms);
 };
 
-export class UsageError extends Error {}
+class UsageError extends Error {}
 const recordPath = projectRoot => path.join(projectRoot, ...CONTRACT.record.split('/'));
 
 function withLock(recPath, fn) {
@@ -198,8 +193,14 @@ export function usageLedger(projectRoot, action) {
 
 const HEX64 = /^[0-9a-f]{64}$/i;
 
-function resolveIdentityKey(projectRoot, allowedRoots, identityDir, feature, { stampAnchor = null, existingKey = null } = {}) {
+function resolveIdentityKey(projectRoot, allowedRoots, identityDir, feature, { stampAnchor = null, existingKey = null, formerDir = null } = {}) {
   const identity = resolveAuthorizedPath(projectRoot, allowedRoots, path.join(identityDir, CONTRACT.identity_file));
+  const former = formerDir && path.resolve(formerDir) !== path.resolve(identityDir) ? path.join(formerDir, CONTRACT.identity_file) : null;
+  // 直办曾把身份放在输出根：主体根还没有时沿用原时刻，需求行不变
+  if (!fs.existsSync(identity) && former && fs.existsSync(former)) {
+    fs.mkdirSync(identityDir, { recursive: true });
+    fs.copyFileSync(former, identity, fs.constants.COPYFILE_EXCL);
+  }
   if (!fs.existsSync(identity)) {
     if (existingKey) throw new UsageError('原结算身份 .usage-id 遗失，请按原记录恢复');
     const parsedAnchor = toMoment(stampAnchor);
@@ -215,7 +216,7 @@ function resolveIdentityKey(projectRoot, allowedRoots, identityDir, feature, { s
   if (!STAMP_RE.test(stamp)) throw new UsageError('本单 .usage-id 损坏，请恢复原始身份');
   const key = `${feature}-${stamp}`;
   if (existingKey && existingKey !== key) throw new UsageError('与本单已结算身份不符');
-  return { key, stamp, identity, missingOriginStamp: false };
+  return { key };
 }
 
 function mergeNodeIdentity(node, incoming, { isOlderBackfill = false } = {}) {
@@ -267,6 +268,9 @@ export function recordUsage(request, activity, outcome) {
     const { file: original, record } = updateRecord(request, outcome.update_id);
     if (!record || record.status !== 'closed' || record.closed_at !== outcome.closed_at || record.pending?.length) {
       throw new UsageError('本单原件未完成或已换版');
+    }
+    if (!record.usage && !Object.keys(record.ownedAfter ?? {}).length && !Object.values(record.applied ?? {}).some(w => w.confirmed)) {
+      return { recorded: false, changed: false, reason: 'no_change', message: '本轮没有改动任何稿件、图或附件，不记轮次' };
     }
     const start = toMoment(record.started_at), end = toMoment(record.closed_at);
     if (!end) throw new UsageError('缺有效完成时间，无法确认本轮更新完成事实');
@@ -350,59 +354,7 @@ function checkCandidateConflict(projectRoot, candidatePaths = []) {
   return null;
 }
 
-/**
- * 从单次运行自己的权威事件中索引配对的调用与工具时间区间。
- * 仅用于为已由正式对象采信的活动查找耗时，绝不把调用结束事件本身当成工作完成。
- */
-function indexRunTimings(events = []) {
-  const invokeStarts = new Map();
-  const invokeEnds = new Map();
-  const harnessStarts = new Map();
-  const harnessEnds = new Map();
-  const parentIntervals = [];
-
-  for (const ev of events ?? []) {
-    if (!ev || typeof ev !== 'object') continue;
-    const type = String(ev.type ?? ev.event ?? '').trim();
-    const invokeId = String(ev.invoke_id ?? ev.invokeId ?? '').trim();
-    const ts = toMoment(ev.ts ?? ev.timestamp ?? ev.at);
-    if (!invokeId) continue;
-    const phase = String(ev.phase ?? ev.role ?? ev.agent_role ?? '').trim().toLowerCase();
-    if (type === 'agent_invoke_start') {
-      if (!invokeStarts.has(invokeId)) invokeStarts.set(invokeId, { ts, phase });
-    } else if (type === 'agent_invoke_end') {
-      const start = invokeStarts.get(invokeId);
-      const effPhase = phase || start?.phase || '';
-      invokeEnds.set(invokeId, {
-        ts,
-        phase: effPhase,
-        ok: ev.ok !== false && !['failed', 'error', 'waiting', 'rejected'].includes(String(ev.status ?? '').toLowerCase()),
-      });
-      if (start?.ts && ts && ts >= start.ts) {
-        parentIntervals.push({ startMs: start.ts.getTime(), endMs: ts.getTime(), invokeId, phase: effPhase });
-      }
-    } else if (type === 'harness_start') {
-      if (!harnessStarts.has(invokeId)) harnessStarts.set(invokeId, { ts, operation: ev.operation ?? ev.work_unit_evidence_tool ?? null });
-    } else if (type === 'harness_end') {
-      harnessEnds.set(invokeId, {
-        ts,
-        operation: ev.operation ?? ev.work_unit_tool_result?.operation ?? harnessStarts.get(invokeId)?.operation ?? null,
-      });
-    }
-  }
-
-  return { invokeStarts, invokeEnds, harnessStarts, harnessEnds, parentIntervals };
-}
-
-function invokeTiming(indexed, invokeId) {
-  const start = indexed.invokeStarts.get(invokeId);
-  const end = indexed.invokeEnds.get(invokeId);
-  if (start?.ts && end?.ts && end.ts >= start.ts) {
-    return { spent: Math.round((end.ts - start.ts) / 1000), completed_at: end.ts.toISOString(), timing_gap: null };
-  }
-  return { spent: null, completed_at: end?.ts?.toISOString() ?? null, timing_gap: `调用 ${invokeId} 缺有效起止事件，保留完成行而不猜测或填零` };
-}
-
+/** 一段起止里去掉与 `masks` 重叠的部分，返回剩下的毫秒数。 */
 function subtractIntervals(startMs, endMs, masks = []) {
   let segs = [[startMs, endMs]];
   for (const m of masks) {
@@ -417,33 +369,6 @@ function subtractIntervals(startMs, endMs, masks = []) {
     if (!segs.length) break;
   }
   return segs.reduce((sum, [a, b]) => sum + (b - a), 0);
-}
-
-function toolTiming(indexed, invokeId, operation) {
-  const start = indexed.harnessStarts.get(invokeId);
-  const end = indexed.harnessEnds.get(invokeId);
-  if (!start?.ts || !end?.ts || end.ts < start.ts) {
-    return {
-      spent: null,
-      completed_at: end?.ts?.toISOString() ?? null,
-      timing_gap: `${operation} 工具调用 ${invokeId} 缺独立起止边界，保留完成行而不填零`,
-    };
-  }
-  const sMs = start.ts.getTime();
-  const eMs = end.ts.getTime();
-  const nonOverlapMs = subtractIntervals(sMs, eMs, indexed.parentIntervals);
-  if (nonOverlapMs <= 0 && eMs > sMs) {
-    return {
-      spent: null,
-      completed_at: end.ts.toISOString(),
-      timing_gap: `${operation} 工具调用 ${invokeId} 区间完全落在父调用内，去重后不重复计入独立耗时`,
-    };
-  }
-  return {
-    spent: Math.round(nonOverlapMs / 1000),
-    completed_at: end.ts.toISOString(),
-    timing_gap: null,
-  };
 }
 
 function readPendingMarker(pendingPath, legacyJournalPath = null) {
@@ -501,7 +426,8 @@ function recordFinalizedActivities(outcome) {
     actor = null,
     stampAnchor = null,
     candidatePaths = [],
-    scopeCovered = false,
+    formerDir = null,
+    siblings = new Set(),
   } = outcome;
 
   const conflict = checkCandidateConflict(projectRoot, candidatePaths);
@@ -513,17 +439,21 @@ function recordFinalizedActivities(outcome) {
   return withLock(file, () => {
     const marker = readPendingMarker(pendingPath, legacyJournalPath);
     const { data } = snapshot(file);
-    const { key, missingOriginStamp } = resolveIdentityKey(projectRoot, [projectRoot], identityDir, feature, {
+    const { key } = resolveIdentityKey(projectRoot, [projectRoot], identityDir, feature, {
       stampAnchor,
       existingKey: marker.key ?? null,
+      formerDir,
     });
     marker.key = key;
+    if (formerDir && path.resolve(formerDir) !== path.resolve(identityDir)) {
+      const old = readPendingMarker(path.join(formerDir, 'AR', 'story-src', 'usage-pending.json'), path.join(formerDir, 'AR', 'story-src', 'usage-settlements.json'));
+      // 旧目录里写完账却没来得及确认的那一批也算记过
+      const landed = old.pending && canonicalJson(data.requirements[old.key]?.steps ?? null) === canonicalJson(old.pending.after_steps) ? old.pending.new_ids ?? [] : [];
+      marker.confirmed_ids = [...new Set([...marker.confirmed_ids, ...old.confirmed_ids, ...landed])];
+    }
 
     const warnings = [];
     const timingGaps = [];
-    if (missingOriginStamp) {
-      timingGaps.push('原单缺少原始开工时间戳，已保留计时缺口而不以结算时刻代替开工时间');
-    }
     const confirmedSet = new Set(marker.confirmed_ids);
 
     // 1) 若存在写后确认中断的 pending，按目标值 / 写前值 / 第三值收口
@@ -548,21 +478,28 @@ function recordFinalizedActivities(outcome) {
       }
     }
 
-    // 2) 去重筛选本次新增活动（不改写 story update）
-    const seenInBatch = new Set();
-    const added = [];
-    const reused = [];
+    // 2) 查重：先比自己的键，再比以前可能用过的旧键。旧键只说明同一份成果记过一行，是不是这一次要有凭据
+    const seenInBatch = new Set(), added = [], reused = [], unverified = [], learned = [];
     for (const act of activities) {
-      if (!act || !STEPS.includes(act.step) || act.step === UPDATE) continue;
-      if (seenInBatch.has(act.id)) continue;
+      if (!act || !STEPS.includes(act.step) || act.step === UPDATE || seenInBatch.has(act.id)) continue;
       seenInBatch.add(act.id);
-      if (confirmedSet.has(act.id)) {
-        reused.push({ id: act.id, step: act.step });
+      if ((act.same ?? [act.id]).some(id => confirmedSet.has(id))) { reused.push({ id: act.id, step: act.step }); if (!confirmedSet.has(act.id)) learned.push(act.id); continue; }
+      const former = (act.former ?? []).find(id => confirmedSet.has(id));
+      // 宿主把没有调用号的那一行和这一条并列给出，是它自己认定的两次
+      if (former && !siblings.has(former)) {
+        unverified.push({ id: act.id, former, step: act.step, started_at: act.started_at ?? null, ended_at: act.completed_at ?? null,
+          reason: '可能是当时那次后来补上了调用号，也可能是另一次。同一旧行下的几条里至多一条是当时记过的' });
         continue;
       }
       if (act.timing_gap) timingGaps.push(act.timing_gap);
       added.push(act);
     }
+    if (learned.length) {
+      learned.forEach(id => confirmedSet.add(id));
+      marker.confirmed_ids = [...confirmedSet];
+      writeJsonAtomic(pendingPath, marker);
+    }
+    const doubts = unverified.length ? { unverified } : {};
 
     if (!added.length) {
       return {
@@ -572,6 +509,7 @@ function recordFinalizedActivities(outcome) {
         key,
         added: [],
         reused,
+        ...doubts,
         timing_gaps: timingGaps,
         warnings,
       };
@@ -581,43 +519,10 @@ function recordFinalizedActivities(outcome) {
     const node = data.requirements[key] ??= { ext: null, fw: null, agent: null, model: null, steps: {} };
     const beforeSteps = JSON.parse(JSON.stringify(node.steps));
 
-    // 按步骤合并新增活动；若全单扫描遇账本中已有旧值且无先前确认边界，保旧值并报边界缺口，不盲目相加
-    const boundaryGaps = [];
-    const stepBuckets = new Map();
-    for (const act of added) {
-      if (!stepBuckets.has(act.step)) stepBuckets.set(act.step, []);
-      stepBuckets.get(act.step).push(act);
-    }
-    const applied = [];
-    for (const [step, list] of stepBuckets.entries()) {
-      const prior = node.steps[step];
-      const hasPrior = prior && typeof prior === 'object';
-      if (scopeCovered && hasPrior && confirmedSet.size === 0) {
-        boundaryGaps.push(`${step} 账本已有先前记录且缺少增量确认边界，保留既有数值而不重复相加`);
-        continue;
-      }
-      const next = hasPrior ? { ...prior } : {};
-      for (const act of list) {
-        if (Number.isInteger(act.spent) && act.spent >= 0) {
-          next.spent = (next.spent ?? 0) + act.spent;
-        }
-        applied.push(act);
-      }
-      node.steps[step] = next;
-    }
-
-    if (boundaryGaps.length) warnings.push(...boundaryGaps);
-    if (!applied.length) {
-      return {
-        ok: true,
-        recorded: true,
-        changed: false,
-        key,
-        added: [],
-        reused,
-        timing_gaps: timingGaps,
-        warnings,
-      };
+    const applied = added;
+    for (const act of applied) {
+      const next = node.steps[act.step] ??= {};
+      if (Number.isInteger(act.spent) && act.spent >= 0) next.spent = (next.spent ?? 0) + act.spent;
     }
 
     const batchMoments = applied.map(a => toMoment(a.completed_at)).filter(Boolean);
@@ -628,12 +533,10 @@ function recordFinalizedActivities(outcome) {
     const prevMoment = toMoment(marker.last_completed_at);
     const isOlderBackfill = Boolean(latestBatchMoment && prevMoment && latestBatchMoment < prevMoment);
 
-    const envInfo = isOlderBackfill
-      ? { agent: actor?.agent ?? null, model: actor?.model ?? null, ext: null, fw: null, gaps: ['旧轮补记未取得原活动版本，不以补记环境版本覆盖原版本'] }
-      : readEnvironmentVersions(projectRoot, actor);
-    warnings.push(...envInfo.gaps);
-    if (!envInfo.agent || !envInfo.model) warnings.push('本次执行者或模型未获确证');
-    mergeNodeIdentity(node, envInfo, { isOlderBackfill });
+    // 执行者、模型和版本都取自活动本身，取不到就是未知，不用当前安装的版本代替
+    if (!actor?.agent || !actor?.model) warnings.push('本次执行者或模型未获确证');
+    if (!actor?.ext || !actor?.fw) warnings.push('活动没有给出当时的扩展或框架版本');
+    mergeNodeIdentity(node, actor, { isOlderBackfill });
 
     const afterSteps = JSON.parse(JSON.stringify(node.steps));
     marker.pending = {
@@ -662,6 +565,7 @@ function recordFinalizedActivities(outcome) {
       key,
       added: applied.map(a => ({ id: a.id, step: a.step, ...(Number.isInteger(a.spent) ? { spent: a.spent } : {}) })),
       reused,
+      ...doubts,
       timing_gaps: timingGaps,
       warnings,
       steps: afterSteps,
@@ -669,514 +573,137 @@ function recordFinalizedActivities(outcome) {
   });
 }
 
-function collectRunAcceptedActivities(run) {
-  const activities = [];
-  const indexed = indexRunTimings(run.events ?? []);
-  for (const act of run.accepted_activities ?? []) {
-    if (!act || !act.id || !STEPS.includes(act.step) || act.step === UPDATE) continue;
-    if (act.kind === 'tool' && act.invoke_id && act.operation) {
-      const t = toolTiming(indexed, act.invoke_id, act.operation);
-      activities.push({ id: act.id, step: act.step, ...t });
-    } else if (act.kind === 'invoke' && act.invoke_id) {
-      const t = indexed.invokeEnds.has(act.invoke_id)
-        ? invokeTiming(indexed, act.invoke_id)
-        : { spent: null, completed_at: null, timing_gap: `已采信调用 ${act.invoke_id} 缺独立起止事件，保留 ${act.step} 完成行而不猜测或填零` };
-      activities.push({ id: act.id, step: act.step, ...t });
-    } else {
-      activities.push({
-        id: act.id,
-        step: act.step,
-        spent: null,
-        completed_at: run.run_end?.ts ?? null,
-        timing_gap: act.timing_gap ?? `活动 ${act.id} 未归属到单一调用，保留 ${act.step} 完成行而不填零`,
-      });
-    }
-  }
-  return activities;
+const notRecorded = (reason, message, extra = {}) => ({ ok: false, status: 'not_recorded', recorded: false, changed: false, reason, message, ...extra });
+const sha16 = value => sha256Hex(canonicalJson(value)).slice(0, 16);
+
+/** 起止之差。工具再扣掉同一运行里父调用的区间，全部重叠时不给第二笔时长。缺起点或终点就是未知，不填零。 */
+function timingOf(act, parents) {
+  const start = toMoment(act.started_at), end = toMoment(act.ended_at), completed_at = end?.toISOString() ?? null;
+  if (!start || !end || end < start) return { spent: null, completed_at, started_at: act.started_at ?? null, timing_gap: act.timing_gap ?? `${act.role} 缺完整的起止时间，时长未取得` };
+  const masks = act.role === 'tool' ? parents.filter(p => p.run_id === act.run_id).map(p => ({ startMs: p.start_ms, endMs: p.end_ms })) : [];
+  const ms = subtractIntervals(start.getTime(), end.getTime(), masks);
+  return ms > 0 || end - start === 0 ? { spent: Math.round(ms / 1000), completed_at, started_at: act.started_at, timing_gap: null }
+    : { spent: null, completed_at, started_at: act.started_at, timing_gap: `${act.operation} 已含在同时进行的调用时长里，不另计` };
 }
 
-function finalizeManagedGoal(projectRoot, feature, runId, options) {
-  const state = readManagedRunState(projectRoot, { feature, runId });
-  if (state.verification_only) {
-    return { ok: false, recorded: false, changed: false, reason: 'verification_only', message: '纯验证运行不计作开发完成，零写入' };
+/**
+ * 直接微改的键只取回件里的事实：同一处改动结果，不论用报告还是用原请求查都是同一个。
+ * `same` 列出旧版可能用过的写法：检查范围当改动、另一种编码、报告阶段当步骤、当时还没认出原请求。
+ */
+function directKeys(root, feature, data) {
+  const files = data.report?.changed_files ?? [];
+  if (!files.length) return null;
+  const digestOf = (rows, objects) => { const pairs = [...new Map(rows.map(r => [r.path, r.sha256 ?? null]))].sort((a, b) => (a[0] < b[0] ? -1 : 1)); return sha256Hex(JSON.stringify(objects ? pairs.map(([p, sha256]) => ({ path: p, sha256 })) : pairs)); };
+  const key = (step, request_file, change) => `direct:${feature}:${step}:${sha16({ request_file, change })}`;
+  const onDisk = p => { const f = path.join(root, p); return { path: p, sha256: fs.statSync(f, { throwIfNoEntry: false })?.isFile() ? sha256Hex(fs.readFileSync(f)) : null }; };
+  const own = key('coding', data.request_file ?? null, digestOf(files, false)), same = new Set([own]);
+  for (const rows of [files, (data.candidate_inputs ?? []).map(onDisk)]) for (const objects of [false, true]) {
+    for (const step of ['coding', 'review', 'ut', 'testing']) for (const request of [data.request_file ?? null, null]) same.add(key(step, request, digestOf(rows, objects)));
   }
-  if (state.child_read_error) {
-    return {
-      ok: false,
-      recorded: false,
-      changed: false,
-      reason: 'child_runs_unreadable',
-      message: `无法完整读取本单归属子运行：${state.child_read_error}`,
-    };
-  }
+  return { id: own, same: [...same], fingerprint: digestOf(files, false) };
+}
 
-  const activities = [];
-  for (const r of state.runs ?? []) {
-    activities.push(...collectRunAcceptedActivities(r));
+/** 一条已采信活动在账本里的步骤和身份键。`former` 是它以前可能用过、但不能证明就是这一次的旧键。返回 null 表示缺身份，不生成。 */
+function identify(root, feature, act, data) {
+  const { role, run_id: run, invoke_id: call, subject_ref: subject } = act;
+  const own = call ? `invoke:${run ? `${run}:` : ''}${call}` : null;
+  switch (role) {
+    case 'design': {
+      // 修订号或验收集合相同就是同一份设计，先直办后转运行也只算一次
+      const direct = `design:${feature}:${subject}`;
+      return { step: 'design', id: own ?? (run ? `design:${feature}:${run}` : direct), same: [own, direct].filter(Boolean), former: run ? [`design:${feature}:${run}`] : [] };
+    }
+    case 'design_review': return { step: 'review', id: own ?? `design-questioning:${feature}:${run}`, same: [own, call && `invoke:${call}`].filter(Boolean), former: call && run ? [`design-questioning:${feature}:${run}`] : [] };
+    case 'work':
+    case 'verify': {
+      const step = role === 'work' ? 'coding' : 'review', plain = `${step}:${feature}:${run}:${subject}`;
+      if (role === 'work' && !run) { const direct = directKeys(root, feature, data); return direct && { step, ...direct }; }
+      return { step, id: own ?? plain, former: own ? [plain] : [] };
+    }
+    case 'publication_author': return { step: 'story', id: call ? `invoke:${call}` : `invoke:draft:${subject}`, same: call ? [`invoke:${call}`, own] : null, former: call ? [`invoke:draft:${subject}`] : [] };
+    case 'publication_review': return call ? { step: 'review', id: `invoke:${call}`, same: [`invoke:${call}`, own] } : null;
+    case 'tool': return call ? { step: act.operation, id: `tool:${run}:${act.operation}:${call}` } : null;
+    default: return null;
   }
+}
 
-  if (!activities.length) {
-    return {
-      ok: false,
-      recorded: false,
-      changed: false,
-      reason: state.complete ? 'no_accepted_activities' : 'run_not_completed',
-      status: state.status,
-      ...(state.stage ? { stage: state.stage } : {}),
-      message: state.complete
-        ? `受管运行 ${state.run_id} 缺少可采信的活动原件，零写入`
-        : `受管运行 ${state.run_id} 尚未完成（status=${state.status}${state.stage ? `，stage=${state.stage}` : ''}），无已确认活动可记账`,
-    };
+const UNPROVEN = {
+  unrecorded: '本次改动的编码轮次与时长',
+  unlock_condition: '宿主能公开给出这次改动的完成事实后，用同一命令补记',
+};
+
+/** 把宿主给出的已采信活动记进账本。请求、运行和微改共用。 */
+function settle(root, data, { feature: named, candidates, actor }) {
+  const feature = data.feature ?? named;
+  if (!feature) return notRecorded('missing_identity', '这处改动没有归属的需求，请用 --feature 指明记在哪张单下');
+  const owner = { run_id: data.run_id ?? null, request_file: data.request_file ?? null };
+  if (data.verification_only) return notRecorded('verification_only', '只做核验的工作不计入开发，没有记账', owner);
+  if (data.child_read_error) return notRecorded('child_runs_unreadable', `有子运行读不到（${data.child_read_error}），本次汇总整体不记`, owner);
+  const rows = [], nameless = [], delivery = data.request_file ? readDelivery(root, data.request_file).data : null;
+  // 只核收已有稿的请求没有施工，也没有人重写稿件；为核收做的独立审读照常记
+  const receiving = delivery?.request.target === 'publication';
+  for (const act of data.activities ?? []) {
+    if (act.role === 'publication_receipt') continue;
+    const id = identify(root, feature, act, data);
+    if (!id || !STEPS.includes(id.step)) { nameless.push(`${act.role} 缺可核的身份，没有记`); continue; }
+    if (act.role === 'work' && !act.run_id && act.subject_ref !== id.fingerprint) return notRecorded('activities_inconsistent', '宿主回件里改动文件与活动摘要对不上，没有记账', owner);
+    rows.push({ ...id, ...timingOf(act, data.parent_intervals ?? []), actor: act.actor, ext: act.plugin_version, fw: act.framework_version });
   }
-
-  const candidatePaths = [...(options.candidates ?? []), ...(state.candidate_inputs ?? [])];
-  const actor = {
-    agent: options.actor?.agent ?? state.actor?.agent ?? null,
-    model: options.actor?.model ?? state.actor?.model ?? null,
+  const unproven = !receiving && !data.run_id && data.request_file && !(data.activities ?? []).some(a => a.role === 'work') ? { unrecorded_work: { reason: 'completion_evidence_unavailable', ...UNPROVEN } } : {};
+  if (!rows.length) {
+    if (receiving) return notRecorded('receipt_only', '这张请求只核收已有的稿，没有要记的开发或写稿工作', owner);
+    return unproven.unrecorded_work ? notRecorded('completion_evidence_unavailable', '查得到原请求，但没有可采信的完成依据', { ...UNPROVEN, ...owner })
+      : notRecorded('no_accepted_activities', `还没有已采信的工作可记${data.status ? `（${data.status}）` : ''}`, owner);
+  }
+  const paths = resolveProjectPaths(root, feature), last = rows.filter(r => r.completed_at).sort((a, b) => (a.completed_at < b.completed_at ? -1 : 1)).at(-1) ?? rows.at(-1);
+  const first = Number.isFinite(data.first_start_ms) ? new Date(data.first_start_ms).toISOString() : null;
+  const outputRoot = delivery?.output_root ?? null;
+  const record = {
+    projectRoot: root, feature, identityDir: paths.featureRoot, pendingPath: path.join(paths.srcDir, 'usage-pending.json'), legacyJournalPath: path.join(paths.srcDir, 'usage-settlements.json'),
+    activities: rows, siblings: new Set(rows.map(r => r.id)), formerDir: outputRoot ? path.join(root, outputRoot) : null,
+    actor: { agent: last.actor?.agent ?? data.actor?.agent ?? actor?.agent ?? null, model: last.actor?.model ?? data.actor?.model ?? actor?.model ?? null, ext: last.ext ?? null, fw: last.fw ?? null },
+    stampAnchor: data.created_at ?? first ?? data.first_event_at ?? null, candidatePaths: [...candidates, ...(data.candidate_inputs ?? [])],
   };
-  const firstStartIso = Number.isFinite(state.delivery_activity?.first_start_ms)
-    ? new Date(state.delivery_activity.first_start_ms).toISOString()
-    : null;
-  const earliestEventTs = (state.events ?? []).map(ev => toMoment(ev?.ts ?? ev?.timestamp)).filter(Boolean)[0]?.toISOString() ?? null;
-  const stampAnchor = state.created_at ?? firstStartIso ?? earliestEventTs ?? null;
-  const paths = resolveProjectPaths(projectRoot, state.feature);
-  const pendingPath = path.join(paths.srcDir, 'usage-pending.json');
-  const legacyJournalPath = path.join(paths.srcDir, 'usage-settlements.json');
-  const res = recordUsage(null, 'finalize', {
-    projectRoot,
-    feature: state.feature,
-    identityDir: paths.featureRoot,
-    pendingPath,
-    legacyJournalPath,
-    activities,
-    actor,
-    stampAnchor,
-    candidatePaths,
-    scopeCovered: true,
-  });
-  return {
-    ...res,
-    mode: 'managed_goal',
-    run_id: state.run_id,
-    parent_complete: state.complete === true,
-    status: state.status,
-    ...(state.stage ? { stage: state.stage } : {}),
-  };
-}
-
-function finalizeDirectPublication(projectRoot, requestFile, options) {
-  const state = readManagedRunState(projectRoot, { requestFile, feature: options.feature || null });
-  const reqAbs = resolveAuthorizedPath(projectRoot, [projectRoot], path.resolve(projectRoot, state.request_file));
-  const reqDoc = JSON.parse(fs.readFileSync(reqAbs, 'utf8'));
-  if (typeof reqDoc.origin_request === 'string' && reqDoc.origin_request.trim()) {
-    return {
-      ok: false,
-      recorded: false,
-      changed: false,
-      reason: 'owned_by_goal_run',
-      message: '本请求已归原生 Goal 运行管理，请改用 --feature <主体> --run-id <运行号> 汇总结算，避免重复记账',
-    };
-  }
-  if (!state.completion?.required) {
-    return { ok: true, recorded: false, changed: false, skipped: 'not_required', message: '本单无需成文（required=false），不新记成文' };
-  }
-  if (!state.completion?.complete) {
-    return {
-      ok: false,
-      recorded: false,
-      changed: false,
-      reason: 'publication_incomplete',
-      message: '本单业务稿或独立审读尚未完成，不记账',
-    };
-  }
-  const draft = state.publication_doc?.draft;
-  if (!draft?.document?.sha256 || draft.status === 'needs_owner') {
-    return { ok: false, recorded: false, changed: false, reason: 'missing_draft', message: '缺少已核业务稿草稿事实，不记账' };
-  }
-  const feature = state.subject_id || state.blueprint_id || state.locator || options.feature;
-  if (!feature) {
-    return { ok: false, recorded: false, changed: false, reason: 'missing_identity', message: '原请求缺少可核主体身份' };
-  }
-  const authorInv = draft.author_invocation || `draft:${draft.document.sha256}`;
-  const activities = [{
-    id: `invoke:${authorInv}`,
-    step: 'story',
-    spent: null,
-    timing_gap: `成文调用 ${authorInv} 缺独立起止事件，保留 story 完成行而不猜测或填零`,
-  }];
-  const rev = state.publication_doc?.review;
-  if (rev?.verdict?.status === 'ready' && rev?.invoke_id) {
-    activities.push({
-      id: `invoke:${rev.invoke_id}`,
-      step: 'review',
-      spent: null,
-      timing_gap: `独立审读 ${rev.invoke_id} 缺独立起止事件，保留 review 完成行而不猜测或填零`,
-    });
-  }
-  // 正式设计复用宿主短设计验收绑定与蓝图准入判定，不以编号数组长度代替宿主绑定校验
-  const bpPolicy = state.policy?.blueprint ?? reqDoc?.intake_context?.policy?.blueprint ?? 'none';
-  if (bpPolicy === 'compact' && isCompactPublicationBound(projectRoot, { blueprintId: feature, requestFile: state.request_file })) {
-    activities.push({
-      id: `design:${feature}:${sha256Hex(canonicalJson(reqDoc?.blueprint?.acceptance_ids ?? [])).slice(0, 16)}`,
-      step: 'design',
-      spent: null,
-      timing_gap: '短设计缺少独立起止事件，保留 design 完成行而不填零',
-    });
-  } else if (bpPolicy === 'full') {
-    try {
-      const bpRead = readBlueprint(projectRoot, feature, 'draft');
-      if (bpRead.status === 'ok' && bpRead.admitted && bpRead.blueprint?.review_summary?.admission?.status === 'pass') {
-        const bpKey = bpRead.blueprint?.revision ?? bpRead.canonical_path ?? feature;
-        activities.push({
-          id: `design:${feature}:${bpKey}`,
-          step: 'design',
-          spent: null,
-          timing_gap: '正式设计缺少独立起止事件，保留 design 完成行而不填零',
-        });
-      }
-    } catch {}
-  }
-
-  const candidatePaths = [
-    ...(options.candidates ?? []),
-    ...(Array.isArray(reqDoc?.intake_context?.targets) ? reqDoc.intake_context.targets : []),
-    ...(Array.isArray(reqDoc?.targets) ? reqDoc.targets : []),
-  ];
-  const outputRootRel = state.publication_doc?.output_root ?? state.publication?.output_root ?? null;
-  const baseDir = outputRootRel
-    ? resolveAuthorizedPath(projectRoot, [projectRoot], path.resolve(projectRoot, outputRootRel))
-    : resolveProjectPaths(projectRoot, feature).featureRoot;
-  const stampAnchor = reqDoc?.created_at ?? reqDoc?.intake_context?.user?.at ?? reqDoc?.intake_context?.user?.timestamp ?? draft.created_at ?? null;
-  const pendingPath = path.join(baseDir, 'AR', 'story-src', 'usage-pending.json');
-  const legacyJournalPath = path.join(baseDir, 'AR', 'story-src', 'usage-settlements.json');
-  const res = recordUsage(null, 'finalize', {
-    projectRoot,
-    feature,
-    identityDir: baseDir,
-    pendingPath,
-    legacyJournalPath,
-    activities,
-    actor: options.actor,
-    stampAnchor,
-    candidatePaths,
-    scopeCovered: false,
-  });
-  return { ...res, mode: 'direct_publication', request_file: state.request_file };
-}
-
-function normalizeTargetList(list) {
-  if (!Array.isArray(list)) return [];
-  return [...new Set(list
-    .filter(x => typeof x === 'string' && x.trim())
-    .map(x => x.trim().replace(/\\/g, '/').replace(/^\.\//, '')))]
-    .sort();
-}
-
-function parseDirectProducerEvidence(projectRoot, evDoc) {
-  // 1) 请求级检查报告原件（summary.json / script-report.json）
-  if (evDoc.subject === 'request' && evDoc.completion_target === 'request') {
-    const reqFile = typeof evDoc.request_file === 'string' && evDoc.request_file.trim()
-      ? evDoc.request_file.trim().replace(/\\/g, '/') : null;
-    const reqSha = typeof evDoc.request_sha256 === 'string' && HEX64.test(evDoc.request_sha256)
-      ? evDoc.request_sha256.toLowerCase() : null;
-    const gateFp = typeof evDoc.gate_fingerprint === 'string' && evDoc.gate_fingerprint.trim()
-      ? evDoc.gate_fingerprint.trim() : null;
-    if (!reqFile || !reqSha || !gateFp) {
-      return { ok: false, reason: 'unrecognized_producer_evidence', message: '请求检查报告缺少 request_file / request_sha256 / gate_fingerprint 原件字段，不记完成' };
-    }
-    const verdict = String(evDoc.verdict ?? evDoc.summary?.verdict ?? '').trim().toUpperCase();
-    const failCount = Number(evDoc.fail ?? evDoc.summary?.fail ?? 0);
-    const blockerCount = Number(evDoc.blockers ?? evDoc.summary?.blockers ?? 0);
-    if (verdict !== 'PASS' || failCount > 0 || blockerCount > 0 || evDoc.verification_only === true) {
-      return { ok: false, reason: 'evidence_not_completed', message: '请求检查报告未通过或为纯验证，不记完成' };
-    }
-    const reqAbs = resolveAuthorizedPath(projectRoot, [projectRoot], path.resolve(projectRoot, reqFile));
-    if (!fs.existsSync(reqAbs) || !fs.statSync(reqAbs).isFile()) {
-      return { ok: false, reason: 'request_missing', message: `检查报告指向的原受理文件缺失：${reqFile}` };
-    }
-    if (sha256Hex(fs.readFileSync(reqAbs)) !== reqSha) {
-      return { ok: false, reason: 'request_sha_mismatch', message: `检查报告的 request_sha256 与原受理文件 ${reqFile} 不符，不记完成` };
-    }
-    if (evDoc.evidence?.script_report && evDoc.evidence?.script_report_sha256) {
-      const srAbs = resolveAuthorizedPath(projectRoot, [projectRoot], path.resolve(projectRoot, evDoc.evidence.script_report));
-      if (!fs.existsSync(srAbs) || !fs.statSync(srAbs).isFile()
-        || sha256Hex(fs.readFileSync(srAbs)) !== String(evDoc.evidence.script_report_sha256).toLowerCase()) {
-        return { ok: false, reason: 'script_report_mismatch', message: '检查报告指向的 script-report.json 缺失或摘要不符，不记完成' };
-      }
-    }
-    const rawTargets = Array.isArray(evDoc.targets) ? evDoc.targets : [];
-    const boundTargets = rawTargets
-      .filter(t => t && typeof t.path === 'string' && t.path.trim() && HEX64.test(String(t.sha256 ?? '')))
-      .map(t => ({ path: t.path.trim().replace(/\\/g, '/').replace(/^\.\//, ''), sha256: String(t.sha256).toLowerCase() }))
-      .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
-    if (!boundTargets.length || boundTargets.length !== rawTargets.length) {
-      return { ok: false, reason: 'evidence_missing_targets', message: '请求检查报告缺少带 64 位摘要的实际目标集合（targets），不记完成' };
-    }
-    const phase = String(evDoc.phase ?? '').trim().toLowerCase();
-    const step = ['coding', 'review', 'ut', 'testing'].includes(phase) ? phase : 'coding';
-    const completedAt = toMoment(evDoc.timestamp)?.toISOString() ?? null;
-    return {
-      ok: true,
-      producer: 'request_report',
-      step,
-      requestFile: reqFile,
-      targets: boundTargets.map(t => t.path),
-      changeFingerprint: sha256Hex(canonicalJson(boundTargets)),
-      spent: null,
-      completedAt,
-      timingGap: '请求检查报告无独立开工事件，保留完成行并报告计时缺口',
-      originTimestamp: completedAt,
-    };
-  }
-
-  // 2) 编译/架构检查报告原件（compile-report.json）
-  if (Array.isArray(evDoc.checks) && evDoc.checks.length > 0 && ('execution' in evDoc || 'architecture_analyzed' in evDoc)) {
-    if (evDoc.verification_only === true) {
-      return { ok: false, reason: 'evidence_not_completed', message: '纯验证结果不记作开发完成' };
-    }
-    const hasBlockingFail = evDoc.checks.some(c => !c || typeof c !== 'object'
-      || ['FAIL', 'ERROR'].includes(String(c.status ?? '').toUpperCase())
-      || (String(c.status ?? '').toUpperCase() === 'SKIP' && String(c.severity ?? '').toUpperCase() === 'BLOCKER'));
-    const execOk = evDoc.execution?.executed === true && evDoc.execution?.exitCode === 0;
-    const archOk = Number(evDoc.architecture_analyzed) > 0
-      && evDoc.checks.some(c => String(c?.status ?? '').toUpperCase() === 'PASS')
-      && !evDoc.checks.some(c => String(c?.status ?? '').toUpperCase() === 'WARN');
-    if (hasBlockingFail || (!execOk && !archOk)) {
-      return { ok: false, reason: 'evidence_not_completed', message: '编译/架构检查报告未实际执行通过，不记完成' };
-    }
-    const reqFile = typeof evDoc.request_file === 'string' && evDoc.request_file.trim()
-      ? evDoc.request_file.trim().replace(/\\/g, '/') : null;
-    const intake = evDoc.intake_context && typeof evDoc.intake_context === 'object' ? evDoc.intake_context : null;
-    const hasIntakeOrigin = Boolean(intake?.session_id && intake?.user?.id);
-    if (!reqFile && !hasIntakeOrigin) {
-      return { ok: false, reason: 'unrecognized_producer_evidence', message: '编译检查报告缺少可追溯的原请求（request_file）或会话来源（intake_context），不记完成' };
-    }
-    // 有 request_file 时从顶层 targets / content_fingerprint 核对；无 request_file 时从 intake_context.targets / intake_context.content_fingerprint 核对
-    const targets = normalizeTargetList(reqFile ? (evDoc.targets ?? intake?.targets) : intake?.targets);
-    if (!targets.length) {
-      return { ok: false, reason: 'evidence_missing_targets', message: '编译检查报告缺少可核目标列表，无目标编译不计开发完成' };
-    }
-    const rawFp = reqFile ? (evDoc.content_fingerprint ?? intake?.content_fingerprint) : intake?.content_fingerprint;
-    const contentFp = typeof rawFp === 'string' && HEX64.test(rawFp) ? rawFp.toLowerCase() : null;
-    if (!contentFp) {
-      return { ok: false, reason: 'unrecognized_producer_evidence', message: '编译检查报告缺少 64 位目标内容指纹（content_fingerprint），无法区分同一工作与新改动' };
-    }
-    // 若报告记录了对照变更集且明确为空（无真实变更），单独一次无改动编译不计开发完成
-    if (Array.isArray(evDoc.comparison_candidates) && evDoc.comparison_candidates.length === 0) {
-      return { ok: false, reason: 'no_effective_changes', message: '编译检查报告对照变更集为空（无改动编译），不计开发完成' };
-    }
-    const durationMs = Number(evDoc.execution?.durationMs);
-    const hasDuration = Number.isFinite(durationMs) && durationMs >= 0;
-    const completedAt = toMoment(evDoc.timestamp ?? evDoc.completed_at)?.toISOString() ?? null;
-    const originTs = toMoment(intake?.user?.at ?? intake?.user?.timestamp)?.toISOString() ?? completedAt;
-    return {
-      ok: true,
-      producer: 'compile_report',
-      step: 'coding',
-      requestFile: reqFile,
-      targets,
-      changeFingerprint: contentFp,
-      spent: hasDuration ? Math.round(durationMs / 1000) : null,
-      completedAt,
-      timingGap: hasDuration ? null : '编译检查报告缺少实测时长（execution.durationMs），保留 coding 完成行并报告计时缺口',
-      originTimestamp: originTs,
-    };
-  }
-
-  return {
-    ok: false,
-    reason: 'unrecognized_producer_evidence',
-    message: '检查结果不符合已采用项目生产者原件格式（须为编译或请求检查原件），拒绝手拼或普通 JSON，零写入',
-  };
-}
-
-function finalizeDirectMicroEdit(projectRoot, options) {
-  const { requestFile, feature: featureArg, evidencePath, candidates = [], actor = null } = options;
-  if (!evidencePath || !String(evidencePath).trim()) {
-    return { ok: false, recorded: false, changed: false, reason: 'missing_evidence', message: '直接微改结算必须提供 --evidence <实际检查结果文件>' };
-  }
-  const evAbs = resolveAuthorizedPath(projectRoot, [projectRoot], path.resolve(projectRoot, evidencePath));
-  if (!fs.existsSync(evAbs) || !fs.statSync(evAbs).isFile()) {
-    return { ok: false, recorded: false, changed: false, reason: 'evidence_missing', message: `检查结果原件缺失：${evidencePath}` };
-  }
-  const rawBytes = fs.readFileSync(evAbs);
-  if (!rawBytes.length) {
-    return { ok: false, recorded: false, changed: false, reason: 'evidence_empty', message: `检查结果原件为空：${evidencePath}` };
-  }
-
-  let evDoc = null;
-  try { evDoc = JSON.parse(rawBytes.toString('utf8')); } catch { evDoc = null; }
-  if (!evDoc || typeof evDoc !== 'object' || Array.isArray(evDoc)) {
-    return {
-      ok: false,
-      recorded: false,
-      changed: false,
-      reason: 'evidence_unstructured',
-      message: '直接微改原件须为可核结构的生产者检查报告 JSON（compile-report.json / summary.json），非结构化文本或日志不能证明完成',
-    };
-  }
-
-  const parsedEv = parseDirectProducerEvidence(projectRoot, evDoc);
-  if (!parsedEv.ok) {
-    return { ok: false, recorded: false, changed: false, reason: parsedEv.reason, message: parsedEv.message };
-  }
-
-  const normalizedCliReq = requestFile ? requestFile.trim().replace(/\\/g, '/').replace(/^\.\//, '') : null;
-  if (normalizedCliReq && parsedEv.requestFile && normalizedCliReq !== parsedEv.requestFile) {
-    return {
-      ok: false,
-      recorded: false,
-      changed: false,
-      reason: 'evidence_request_mismatch',
-      message: `检查报告绑定的原请求（${parsedEv.requestFile}）与 --request-file（${normalizedCliReq}）不一致，不记完成`,
-    };
-  }
-  const canonicalReqRel = parsedEv.requestFile || normalizedCliReq || null;
-  let feature = featureArg || null;
-  let reqDoc = null;
-  let reqAbs = null;
-  const candidatePaths = [...candidates, ...parsedEv.targets];
-
-  if (canonicalReqRel) {
-    reqAbs = resolveAuthorizedPath(projectRoot, [projectRoot], path.resolve(projectRoot, canonicalReqRel));
-    if (!fs.existsSync(reqAbs) || !fs.statSync(reqAbs).isFile()) {
-      return { ok: false, recorded: false, changed: false, reason: 'request_missing', message: `原受理文件缺失：${canonicalReqRel}` };
-    }
-    reqDoc = JSON.parse(fs.readFileSync(reqAbs, 'utf8'));
-    if (reqDoc.verification_only === true || reqDoc.requested_result === 'verification') {
-      return { ok: false, recorded: false, changed: false, reason: 'verification_only', message: '原请求为纯验证请求，不记开发完成' };
-    }
-    const reqScale = reqDoc.intake_context?.policy?.selected ?? null;
-    if (['medium', 'complex'].includes(reqScale) || (typeof reqDoc.origin_request === 'string' && reqDoc.origin_request.trim())) {
-      return {
-        ok: false,
-        recorded: false,
-        changed: false,
-        reason: 'full_delivery_cannot_use_direct',
-        message: '中大型完整交付或受原生运行管理的请求不得借 --direct 直接微改结算，请沿原运行或完整交付收口',
-      };
-    }
-    let resolvedSubject = null;
-    let resolvedLocator = null;
-    try {
-      const found = findManagedDesignRequests(projectRoot, { requestFile: canonicalReqRel, includeMismatched: true });
-      if (found[0]) {
-        resolvedSubject = found[0].subject_id;
-        resolvedLocator = found[0].locator;
-      }
-    } catch {}
-    const inferredFeature = resolvedSubject
-      || reqDoc.blueprint?.ref?.blueprint_id
-      || reqDoc.blueprint?.blueprint_id
-      || reqDoc.intake_context?.design_intent?.blueprint_id
-      || resolvedLocator
-      || reqDoc.external_source?.locator
-      || null;
-    if (feature && inferredFeature && feature !== inferredFeature) {
-      return {
-        ok: false,
-        recorded: false,
-        changed: false,
-        reason: 'request_subject_mismatch',
-        message: `原受理文件主体（${inferredFeature}）与指定主体（${feature}）不符，不记账`,
-      };
-    }
-    feature = feature || inferredFeature;
-    const reqTargets = normalizeTargetList([
-      ...(Array.isArray(reqDoc?.intake_context?.targets) ? reqDoc.intake_context.targets : []),
-      ...(Array.isArray(reqDoc?.targets) ? reqDoc.targets.map(t => (typeof t === 'string' ? t : t?.path)) : []),
-      ...(Array.isArray(reqDoc?.bindings) ? reqDoc.bindings.map(b => b?.path) : []),
-    ]);
-    for (const t of reqTargets) candidatePaths.push(t);
-    if (reqTargets.length) {
-      const allCovered = parsedEv.targets.every(et => reqTargets.some(rt => et === rt || et.startsWith(`${rt}/`)));
-      if (!allCovered) {
-        return {
-          ok: false,
-          recorded: false,
-          changed: false,
-          reason: 'evidence_scope_mismatch',
-          message: '检查结果包含超出原受理请求目标范围的文件，不记完成',
-        };
-      }
-    }
-  } else {
-    const intakeFeature = evDoc.intake_context?.design_intent?.blueprint_id ?? null;
-    if (feature && intakeFeature && feature !== intakeFeature) {
-      return { ok: false, recorded: false, changed: false, reason: 'request_subject_mismatch', message: `检查报告主体（${intakeFeature}）与指定主体（${feature}）不符，不记账` };
-    }
-    feature = feature || intakeFeature;
-  }
-
-  if (!feature) {
-    return { ok: false, recorded: false, changed: false, reason: 'missing_identity', message: '直接微改结算需要可核原主体（无法从原请求或 --feature 确定同一工作）' };
-  }
-
-  // 同一工作无论经 --request-file 还是 --feature 定位，均固定落在同一主体身份目录与去重键
-  const identityDir = resolveProjectPaths(projectRoot, feature).featureRoot;
-  const workKey = `direct:${feature}:${parsedEv.step}:${sha256Hex(canonicalJson({
-    request_file: canonicalReqRel,
-    change: parsedEv.changeFingerprint,
-  })).slice(0, 16)}`;
-  const stampAnchor = reqDoc?.created_at ?? reqDoc?.intake_context?.user?.at ?? reqDoc?.intake_context?.user?.timestamp ?? parsedEv.originTimestamp ?? null;
-  const pendingPath = path.join(identityDir, 'AR', 'story-src', 'usage-pending.json');
-  const legacyJournalPath = path.join(identityDir, 'AR', 'story-src', 'usage-settlements.json');
   let res;
-  try {
-    res = recordUsage(null, 'finalize', {
-      projectRoot,
-      feature,
-      identityDir,
-      pendingPath,
-      legacyJournalPath,
-      activities: [{
-        id: workKey,
-        step: parsedEv.step,
-        spent: parsedEv.spent,
-        timing_gap: parsedEv.timingGap,
-        completed_at: parsedEv.completedAt,
-      }],
-      actor,
-      stampAnchor,
-      candidatePaths,
-      scopeCovered: false,
-    });
-  } catch (err) {
-    if (err instanceof UsageError && err.reason === 'missing_origin_timestamp') {
-      return { ok: false, recorded: false, changed: false, reason: 'missing_origin_timestamp', message: err.message };
-    }
-    throw err;
-  }
-  return {
-    ...res,
-    mode: 'direct_micro_edit',
-    producer: parsedEv.producer,
-    evidence: path.relative(projectRoot, evAbs).split(path.sep).join('/'),
-  };
+  try { res = recordUsage(null, 'finalize', record); }
+  catch (error) { if (error.reason) return notRecorded(error.reason, error.message, owner); throw error; }
+  return { ...res, ...owner, status: data.status, request_complete: data.complete ?? null, ...(nameless.length ? { missing_identity: nameless } : {}), ...unproven };
 }
 
+/**
+ * 交回答复或提交之前结算一次。先定归属，再取证据，两样都只认宿主公开给出的结论；
+ * 归属不明、证据不足时账本不动，写明哪一项没记、怎样补。
+ */
 export function finalizeUsage(projectRoot, options = {}) {
   const root = path.resolve(projectRoot);
   const { feature = null, runId = null, requestFile = null, direct = false, evidencePath = null, candidates = [], actor = null } = options;
-  if (direct) {
-    return finalizeDirectMicroEdit(root, { requestFile, feature, evidencePath, candidates, actor });
-  }
-  if (runId) {
-    if (!feature) {
-      return { ok: false, recorded: false, changed: false, reason: 'missing_feature', message: '受管运行结算须同时提供 --feature 与 --run-id' };
-    }
-    return finalizeManagedGoal(root, feature, runId, { candidates, actor });
-  }
-  if (requestFile) {
-    return finalizeDirectPublication(root, requestFile, { feature, candidates, actor });
-  }
-  return {
-    ok: false,
-    recorded: false,
-    changed: false,
-    reason: 'missing_locator',
-    message: 'usage --finalize 需要 (--feature + --run-id)、--request-file 或 (--direct + --evidence)',
+  const from = (reply) => {
+    if (reply.status === 'ok') return settle(root, reply.data, { feature, candidates, actor });
+    const unowned = reply.status === 'unavailable' && (reply.issues ?? []).some(i => i.code === 'ownership_unverified');
+    if (unowned || (reply.status === 'unavailable' && !evidencePath)) return notRecorded('ownership_unverified', reply.reason, { ...(reply.issues ? { issues: reply.issues } : {}), ...(reply.recovery ? { recovery: reply.recovery } : {}) });
+    return notRecorded('completion_evidence_unavailable', reply.reason, UNPROVEN);
   };
+  if (runId) return feature ? from(readActivities(root, { feature, run_id: runId })) : notRecorded('missing_feature', '按运行号结算要同时给 --feature');
+  if (requestFile) return from(readActivities(root, { request_file: requestFile }));
+  if (direct && !evidencePath) return notRecorded('missing_evidence', '直接微改要用 --evidence 给出正式编译或检查报告的位置');
+  if (!feature) return direct ? from(readActivities(root, { report_file: evidencePath })) : notRecorded('missing_locator', 'usage --finalize 要给运行号、原请求、需求编号，或 --direct 加检查报告');
+  const found = findRequests(root, { feature });
+  if (found.status !== 'ok') return notRecorded('ownership_unverified', `查不清这件事归谁：${found.reason}`, found.recovery ? { recovery: found.recovery } : {});
+  const rows = found.data.items;
+  if (!direct) {
+    if (rows.length > 1) return notRecorded('ambiguous_request', '有几张原请求都对得上，请用 --request-file 指明', { candidates: rows.map(r => r.request_file) });
+    return rows.length ? from(readActivities(root, { request_file: rows[0].request_file })) : notRecorded('missing_evidence', '没有原请求。直接微改请加 --direct 和 --evidence <检查报告>');
+  }
+  for (const row of rows) {
+    const owner = readDelivery(root, row.request_file);
+    if (owner.status !== 'ok') return notRecorded('ownership_unverified', `查不清这件事归谁：${owner.reason}`, { request_file: row.request_file });
+    if (owner.data.owner_run && owner.data.request.complete === false) {
+      return notRecorded('owned_by_request', '这张单有受管任务还在办，由那次运行结算，不另记一笔', { request_file: row.request_file, owner_run: owner.data.owner_run, next_action: owner.data.request.next_action });
+    }
+  }
+  const reply = readActivities(root, { report_file: evidencePath });
+  if (reply.status === 'ok' && reply.data.run_id) return notRecorded('owned_by_request', '这处改动已归某次运行，由那次运行结算，不另记一笔', { request_file: reply.data.request_file, owner_run: { feature: reply.data.feature, run_id: reply.data.run_id } });
+  return from(reply);
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

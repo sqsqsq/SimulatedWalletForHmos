@@ -38,10 +38,10 @@ class DesignEvidence(unittest.TestCase):
               (async()=>{
               const {listKnowledge}=await import(url("knowledge-task.mjs"));
               const {activeKnowledge}=await import(url("knowledge.mjs"));
-              const all=activeKnowledge(projectRoot);
-              const catalog=listKnowledge(projectRoot,{role:"blueprint"});
+              const all={enterprise:activeKnowledge(projectRoot,"enterprise"),project:activeKnowledge(projectRoot,"project")};
+              const catalog=listKnowledge(projectRoot);
               const texts=catalog.enabled.map(row=>{
-                const entry=all[row.kind].find(item=>row.path.endsWith("/"+item.file));
+                const entry=all[row.source][row.kind].find(item=>row.path.endsWith("/"+item.file));
                 return {row,halves:entry.halves};
               });
               const ts=require("typescript"), cache=new Map();
@@ -108,8 +108,7 @@ class DesignEvidence(unittest.TestCase):
                 for section in ("上篇","下篇"):
                     self.assertIn(item["halves"][section],raw)
                 halves.append(row["kind"])
-            self.assertIn("facts",halves)
-            self.assertIn("patterns",halves)
+            self.assertEqual({"patterns"},set(halves))
             self.assertFalse(receipts["interrupted"]["reports"])
             self.assertTrue(receipts["interrupted"]["logs"])
 
@@ -163,12 +162,8 @@ class DesignEvidence(unittest.TestCase):
               console.log(JSON.stringify({ path: entry.path, text: entry.content ?? read(entry.path) }));
             """)
             text = assembled["text"]
-            self.assertIn('knowledge-task.mjs" --project-root "."', text)
-            self.assertIn("manifest.yaml", text)
-            self.assertIn("真实调用、入参、返回和接收者", text)
-            self.assertIn("外方负责建设", text)
-            self.assertIn("微型单", text)
-            self.assertIn("design_refs", text)
+            self.assertIn("../../skills/story/reference/knowledge/protocol.md", text)
+            self.assertIn("../../skills/story/reference/event-design.md", text)
             for forbidden in ("MaskUtil", "WalletHAManager", "AR90006", "next-driver", "evidence-rules"):
                 self.assertNotIn(forbidden, text)
 
@@ -178,7 +173,7 @@ class DesignEvidence(unittest.TestCase):
             root = Path(temp)
             consumer(root)
 
-            # 1) 检查 blueprint / coding / ut / testing / meeting-read 关键指导到位且无 D9 过拟合
+            # 1) 四个工程页和读会页不含只属于某次需求的名字
             base = root / "doc/extensions/devops/base"
             bp_md = (base / "hooks/blueprint/author.md").read_text(encoding="utf8")
             coding_md = (base / "hooks/coding/author.md").read_text(encoding="utf8")
@@ -186,13 +181,6 @@ class DesignEvidence(unittest.TestCase):
             test_md = (base / "hooks/testing/author.md").read_text(encoding="utf8")
             mtg_md = (base / "skills/story/phases/meeting-read.md").read_text(encoding="utf8")
 
-            self.assertIn("一份单不等于整个需求", bp_md)
-            self.assertIn("兄弟单", bp_md)
-            self.assertIn("在首次选择验证手段前确定依据", coding_md)
-            self.assertIn("不向只读独核授予写权", coding_md)
-            self.assertIn("仅编译通过、测试文件存在或未实际执行均不得视作通过", ut_md)
-            self.assertIn("不得用本地模拟或单测代签真机结论", test_md)
-            self.assertIn("禁止根据代码常量推定业务上限", mtg_md)
             for doc_text in (bp_md, coding_md, ut_md, test_md, mtg_md):
                 for forbidden in ("MaskUtil", "WalletHAManager", "AR90006", "ISSUE-206", "chartBuilder", "vocBuilder"):
                     self.assertNotIn(forbidden, doc_text)
@@ -577,51 +565,49 @@ class DesignEvidence(unittest.TestCase):
             self.assertEqual("unassigned", probe["ownership"][2]["owner"])
 
     def test_s03_host_boundary_load_native_withdrawn_projection_unified_and_knowledge_faults(self):
-        """S03/R11：收回 framework-access.loadNative 对外导出、评审投影检查统一、好坏混合/禁用/损坏知识分报不静默。"""
+        """装好的插件：安装检查没有问题，设计的展示投影只照宿主回件说。"""
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
-            consumer(root)
+            consumer(root, installed=True)
 
-            # 1) 验证 framework-access 不再对外导出 loadNative，entries.mjs 通过具名 inspectHostExtension 正常运行
             check = native(root, r"""
               const { pathToFileURL } = require('node:url');
               (async () => {
                 const fa = await import(pathToFileURL(path.join(projectRoot, 'doc/extensions/devops/base/hooks/shared/framework-access.mjs')).href);
                 const entries = await import(pathToFileURL(path.join(projectRoot, 'doc/extensions/devops/base/skills/story-adaptation/scripts/entries.mjs')).href);
-                const kt = await import(pathToFileURL(path.join(projectRoot, 'doc/extensions/devops/base/hooks/shared/knowledge-task.mjs')).href);
-                const ev = entries.evaluateDevopsEntries(projectRoot, null, { purpose: 'general' });
-                const bpMissing = fa.readBlueprint(projectRoot, args[0], 'draft');
-                const valMissing = fa.validateReviewProjection(projectRoot, args[0]);
-                const projAbs = path.join(projectRoot, bpMissing.projection.path);
-                fs.writeFileSync(projAbs, '# 过期投影\n', 'utf8');
-                const bpStale = fa.readBlueprint(projectRoot, args[0], 'draft');
-                const valStale = fa.validateReviewProjection(projectRoot, args[0]);
-                const cleanList = kt.listKnowledge(projectRoot);
-                console.log(JSON.stringify({
-                  hasLoadNative: 'loadNative' in fa,
-                  hasInspectHostExtension: typeof fa.inspectHostExtension === 'function',
-                  entriesEnabled: ev.enabled,
-                  entriesStatus: ev.status,
-                  entriesActiveCount: (ev.active_bindings || []).length,
-                  entriesBroken: ev.broken_bindings || [],
-                  missingMatch: bpMissing.projection.status === 'missing' && !valMissing.exists && bpMissing.projection.path === valMissing.path,
-                  staleMatch: bpStale.projection.status === 'stale' && valStale.exists && !valStale.ok && Boolean(valStale.sha256) && bpStale.projection.path === valStale.path && bpStale.projection.issues.length === valStale.issues.length && valStale.issues.length > 0,
-                  cleanStatus: cleanList.status,
-                  cleanEnabledCount: cleanList.enabled.length,
-                }));
+                const ev = entries.evaluateDevopsEntries(projectRoot);
+                const missing = fa.readBlueprint(projectRoot, args[0]).data.projection;
+                fs.writeFileSync(path.join(projectRoot, missing.path), '# 过期投影\n', 'utf8');
+                const stale = fa.readBlueprint(projectRoot, args[0]).data.projection;
+                console.log(JSON.stringify({ entries: ev, missing, stale }));
               })().catch(e => { console.error(e); process.exitCode = 1; });
             """, BLUEPRINT)
-            self.assertFalse(check["hasLoadNative"], "framework-access 不得再对外导出通用 loadNative")
-            self.assertTrue(check["hasInspectHostExtension"])
-            self.assertTrue(check["entriesEnabled"], check)
-            self.assertGreater(check["entriesActiveCount"], 0, check)
-            self.assertEqual([], check["entriesBroken"], check)
-            self.assertTrue(check["missingMatch"], check)
-            self.assertTrue(check["staleMatch"], check)
-            self.assertEqual("ok", check["cleanStatus"])
+            self.assertTrue(check["entries"]["enabled"], check)
+            self.assertTrue(check["entries"]["active_bindings"], check)
+            self.assertEqual([], check["entries"]["broken_bindings"], check)
+            self.assertEqual(("missing", "stale"), (check["missing"]["status"], check["stale"]["status"]), check)
+            self.assertTrue(check["stale"]["issues"], check)
+
+    def test_s03_only_public_queries_are_exported_and_knowledge_faults_are_told_apart(self):
+        """接宿主的模块只有公开查询，不给别处加载宿主内部模块的口子；好坏混合、停用、损坏的知识分报不静默。"""
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            consumer(root)
+            check = native(root, r"""
+              const { pathToFileURL } = require('node:url');
+              (async () => {
+                const fa = await import(pathToFileURL(path.join(projectRoot, 'doc/extensions/devops/base/hooks/shared/framework-access.mjs')).href);
+                const kt = await import(pathToFileURL(path.join(projectRoot, 'doc/extensions/devops/base/hooks/shared/knowledge-task.mjs')).href);
+                const cleanList = kt.listKnowledge(projectRoot);
+                console.log(JSON.stringify({ exported: Object.keys(fa).sort(), cleanStates: cleanList.sources.map(s => s.state), cleanEnabledCount: cleanList.enabled.length }));
+              })().catch(e => { console.error(e); process.exitCode = 1; });
+            """)
+            self.assertEqual(["PLUGIN", "confirmInteraction", "findDraftOwner", "findRequests", "findSameTarget", "publicationView", "readActivities", "readBlueprint",
+                              "readDelivery", "readExtension", "readFeature", "resolveStoryContext"], check["exported"])
+            self.assertEqual(["ok", "ok"], check["cleanStates"])
             self.assertGreater(check["cleanEnabledCount"], 0)
 
-            # 2) 损坏一个已启用知识文件、禁用另一个知识文件 -> 好坏混合分报 incomplete，可用项保留，坏项显式列在 issues
+            # 损坏一份、停用另一份 -> 项目一处报 partial 并点名坏件，完好的照常列出，企业一处不受影响
             manifest_path = root / "doc/extensions/devops/knowledge/manifest.yaml"
             import yaml
             mdoc = yaml.safe_load(manifest_path.read_text(encoding="utf8"))
@@ -640,7 +626,8 @@ class DesignEvidence(unittest.TestCase):
                 console.log(JSON.stringify(kt.listKnowledge(projectRoot)));
               })().catch(e => { console.error(e); process.exitCode = 1; });
             """)
-            self.assertEqual("incomplete", mixed["status"], mixed)
-            self.assertTrue(any(first_key in i["path"] for i in mixed["issues"]), mixed["issues"])
-            self.assertTrue(any(second_key == d["id"] for d in mixed["disabled"]), mixed["disabled"])
-            self.assertGreater(len(mixed["enabled"]), 0, "好坏混合时已启用且完好的知识项不得被误清空")
+            enterprise, project = mixed["sources"]
+            self.assertEqual(("ok", "partial"), (enterprise["state"], project["state"]), mixed)
+            self.assertTrue(all(first_key in i["path"] for i in project["issues"]) and project["issues"], project)
+            self.assertEqual([f"project:{second_key}"], [d["id"] for d in mixed["disabled"]])
+            self.assertEqual({f"project:{e['path']}" for e in entries[2:]}, {r["id"] for r in mixed["enabled"] if r["source"] == "project"})

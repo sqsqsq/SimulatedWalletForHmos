@@ -41,6 +41,12 @@ DEMO_ROOT = REPO_ROOT / "demo"
 CENTRAL_CLI_REGISTRY = REPO_ROOT / "tools" / "cli" / "config" / "clis.json"
 #: 开发源：装配时装进隔离 template（含未提交的修改与新文件）
 DEV_SOURCE = REPO_ROOT / "extensions"
+#: 模拟企业层：完整包由它的 `enterprise.yaml` 与 `adapters/` 合入基础包组成
+ENTERPRISE_SOURCE = TEST_ROOT / "fixtures" / "demo-extension"
+#: 拆分后的项目知识：`adapted` 初态放进模板的就是它
+PROJECT_KNOWLEDGE = ENTERPRISE_SOURCE / "knowledge"
+#: 模板初态：`adapted` 沿用 demo 的知识与宿主选择；`complete_deferred` 是首次装完整包并选稍后适配，什么都没替用户做
+INITIAL_STATES = ("adapted", "complete_deferred")
 CASES_ROOT = TEST_ROOT / "cases"
 CONFIG_PATH = TEST_ROOT / "config" / "test.yaml"
 CFG = yaml.safe_load(CONFIG_PATH.read_text(encoding="utf-8")) or {}
@@ -86,7 +92,7 @@ INTERACTION_INTERVAL_SEC = int(CFG.get("observation", {}).get(
     "interaction_interval_sec", 15))
 AUTOMATION_INTERVAL_SEC = int(CFG.get("observation", {}).get(
     "automation_interval_sec", CFG.get("observation", {}).get("interval_sec", 120)))
-START_MAX_ATTEMPTS = int(CFG.get("startup", {}).get("max_attempts", 3))
+START_MAX_ATTEMPTS = int(CFG.get("startup", {}).get("max_attempts", 1))
 #: 维护仓的项目文档根：需求（spec）、方案（plan）、发布说明（release）与回流的需求产物
 DOC_ROOT = REPO_ROOT / "doc"
 #: 需求产物的回流根：起跑前从这里归档，检查点与终态回流到这里。消费运行期的 features 在各 workspace 内
@@ -481,250 +487,202 @@ def _files_equal_text_lf_or_binary(a: Path, b: Path) -> bool:
         return False
 
 
-def _compare_tree_subset(src_root: Path, dst_root: Path, prefixes: tuple[str, ...]) -> None:
-    """按文本 LF 归一化 / 二进制精确比对两棵树指定前缀下的全部文件，不一致即终止。"""
-    src_files = {r for r in publish_to_demo.enumerate_source(src_root) if r.startswith(prefixes)}
-    dst_files = {r for r in publish_to_demo.enumerate_source(dst_root) if r.startswith(prefixes)}
-    if src_files != dst_files:
-        raise SystemExit(
-            f"[multi] 离线模板目标自有目录 {prefixes} 与源不一致："
-            f"多出 {sorted(dst_files - src_files)[:5]}、缺少 {sorted(src_files - dst_files)[:5]}"
-        )
-    diff = [r for r in sorted(src_files) if not _files_equal_text_lf_or_binary(src_root / r, dst_root / r)]
-    if diff:
-        raise SystemExit(f"[multi] 离线模板目标自有内容与源不同：{diff[:5]}")
+def _package_problems(package: Path, devops: Path, registered: dict[str, str]) -> list[str]:
+    """已装插件与本次组出的包逐件比：缺件、多件、内容不同、没有登记归属都点名具体文件。工程自有的 `knowledge/`、`.adapt/` 不在内。"""
+    want = set(publish_to_demo.enumerate_source(package))
+    have = {r for r in publish_to_demo.enumerate_source(devops) if not r.startswith(("knowledge/", ".adapt/"))}
+    return ([f"缺少 {r}" for r in sorted(want - have)] + [f"包外多出 {r}" for r in sorted(have - want)]
+            + [f"内容不同 {r}" for r in sorted(want & have) if not _files_equal_text_lf_or_binary(package / r, devops / r)]
+            + [f"宿主没有登记归属 {r}" for r in sorted(want - set(registered))])
 
 
-def _offline_reinstall_dev_source(template: Path, demo_ext: Path, dev_pkg_file: Path, dev_base: Path) -> dict[str, Any]:
-    """离线测试专用的开发源原生重装：保全 knowledge/ 与 adapters/ 及自定选择，卸载旧 devops 后重装开发源并复原。"""
-    installed = template / "doc" / "extensions"
-    host_file = installed / "manifest.yaml"
-    host_doc = yaml.safe_load(host_file.read_text(encoding="utf-8")) or {}
-    orig_devops = (host_doc.get("plugins") or {}).get("devops") or {}
-    orig_enabled = orig_devops.get("enabled", True)
-    orig_bindings = dict(orig_devops.get("bindings") or {})
-    orig_overrides = dict(orig_devops.get("binding_overrides") or {})
+def _host_devops(template: Path) -> dict[str, Any]:
+    """宿主根清单里 devops 的登记（来源、启用、各绑定启停、受管文件）。"""
+    host = yaml.safe_load((template / "doc" / "extensions" / "manifest.yaml").read_text(encoding="utf-8")) or {}
+    if str(host.get("schema_version") or "") != "2.0" or host.get("kind") != "host":
+        raise SystemExit(f"[multi] 宿主根清单登记异常（须 schema_version=2.0, kind=host）：{template}")
+    return (host.get("plugins") or {}).get("devops") or {}
 
-    tpl_harness = template / "framework" / "harness"
-    ts_reg = str(tpl_harness / "node_modules" / "ts-node" / "register" / "transpile-only")
-    clean_env = _clean_subprocess_env(ceiling=template.parent, drop_node_options=True)
 
-    uninst = subprocess.run(
-        ["node", "-r", ts_reg, "scripts/extension.ts", "uninstall", "devops", "--project-root", str(template), "--json"],
-        cwd=str(tpl_harness), env=clean_env, capture_output=True, text=True, encoding="utf-8", errors="replace",
-    )
-    if uninst.returncode != 0:
-        raise SystemExit(f"[multi] 离线重装卸载旧 devops 失败（退出 {uninst.returncode}）：{(uninst.stdout + uninst.stderr).strip()[:600]}")
+def _run_node(template: Path, what: str, *args: str, ok: tuple[int, ...] = (0,), cwd: Path | None = None) -> str:
+    proc = subprocess.run(["node", *args], cwd=str(cwd or template),
+                          env=_clean_subprocess_env(ceiling=template.parent, drop_node_options=True),
+                          capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if proc.returncode not in ok:
+        raise SystemExit(f"[multi] {what}失败（退出 {proc.returncode}）：{(proc.stdout + proc.stderr).strip()[:600]}")
+    return proc.stdout
 
-    devops_dir = installed / "devops"
-    backup_dir = template.parent / f".offline-devops-bak-{uuid.uuid4().hex[:8]}"
-    pkg_rel_set = set(publish_to_demo.enumerate_source(DEV_SOURCE / "devops"))
+
+def _extension_cli(template: Path, what: str, *args: str) -> str:
+    harness = template / "framework" / "harness"
+    return _run_node(template, what, "-r", str(harness / "node_modules" / "ts-node" / "register" / "transpile-only"),
+                     "scripts/extension.ts", *args, "--project-root", str(template), "--json", cwd=harness)
+
+
+def build_packages(root: Path) -> tuple[Path, Path]:
+    """从开发源组出本次的基础包与完整包：装进模板的、拿来比对的都是这两份。"""
+    base_package, complete_package = root / "base-package", root / "complete-package"
     try:
-        if devops_dir.exists():
-            shutil.move(str(devops_dir), str(backup_dir))
-        res = publish_to_demo.install_extension(DEV_SOURCE, template)
-        if res.status != "installed" or res.problems:
-            raise SystemExit(f"[multi] 离线原生重装开发源失败（{res.status}）：{'；'.join(res.problems[:5])}")
-        for owned in ("knowledge", "adapters"):
-            src_owned = backup_dir / owned
-            if not src_owned.is_dir():
-                continue
-            for rel_f in publish_to_demo.enumerate_source(src_owned):
-                pkg_rel = f"{owned}/{rel_f}"
-                if pkg_rel in pkg_rel_set:
-                    raise SystemExit(f"[multi] 离线恢复目标自有文件与发行包路径冲突：{pkg_rel}")
-                dst_f = devops_dir / owned / rel_f
-                dst_f.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(src_owned / rel_f, dst_f)
-    finally:
-        if backup_dir.exists():
-            shutil.rmtree(backup_dir, ignore_errors=True)
+        publish_to_demo.pack_external_base(DEV_SOURCE, base_package)
+        publish_to_demo.pack_full(base_package, ENTERPRISE_SOURCE, complete_package)
+    except publish_to_demo.InputError as exc:
+        raise SystemExit(f"[multi] 开发源组不出插件包：{'；'.join(exc.problems[:5])}") from exc
+    return base_package, complete_package
 
-    new_pkg = yaml.safe_load((devops_dir / "manifest.yaml").read_text(encoding="utf-8")) or {}
-    new_bindings = new_pkg.get("bindings") or {}
-    for b_id, ov in orig_overrides.items():
-        if b_id in new_bindings and isinstance(ov, dict) and ov.get("at"):
-            cmd = ["node", "-r", ts_reg, "scripts/extension.ts", "enable", "devops", b_id,
-                   "--at", str(ov["at"]), "--project-root", str(template), "--json"]
-            if ov.get("phase"):
-                cmd.extend(["--phase", str(ov["phase"])])
-            r_ov = subprocess.run(cmd, cwd=str(tpl_harness), env=clean_env, capture_output=True, text=True, encoding="utf-8", errors="replace")
-            if r_ov.returncode != 0:
-                raise SystemExit(f"[multi] 离线恢复绑定覆盖 {b_id} 失败：{(r_ov.stdout + r_ov.stderr).strip()[:400]}")
-    for b_id, b_val in orig_bindings.items():
-        if b_id in new_bindings and b_val is False:
-            r_dis = subprocess.run(
-                ["node", "-r", ts_reg, "scripts/extension.ts", "disable", "devops", b_id,
-                 "--project-root", str(template), "--json"],
-                cwd=str(tpl_harness), env=clean_env, capture_output=True, text=True, encoding="utf-8", errors="replace",
-            )
-            if r_dis.returncode != 0:
-                raise SystemExit(f"[multi] 离线恢复停用绑定 {b_id} 失败：{(r_dis.stdout + r_dis.stderr).strip()[:400]}")
-    if orig_enabled is False:
-        r_off = subprocess.run(
-            ["node", "-r", ts_reg, "scripts/extension.ts", "disable", "devops", "--project-root", str(template), "--json"],
-            cwd=str(tpl_harness), env=clean_env, capture_output=True, text=True, encoding="utf-8", errors="replace",
-        )
-        if r_off.returncode != 0:
-            raise SystemExit(f"[multi] 离线恢复停用插件失败：{(r_off.stdout + r_off.stderr).strip()[:400]}")
 
-    tpl_base = devops_dir / "base"
-    pkg_file = devops_dir / "manifest.yaml"
-    if not _files_equal_text_lf_or_binary(dev_pkg_file, pkg_file):
-        raise SystemExit("[multi] 离线重装后 template devops/manifest.yaml 与开发源不同源")
-    _compare_tree_subset(DEV_SOURCE / "devops", devops_dir, ("base/",))
-    _compare_tree_subset(demo_ext / "devops", devops_dir, ("knowledge/", "adapters/"))
+def _install_package(template: Path, package: Path) -> dict[str, Any]:
+    res = publish_to_demo.install_extension(package, template)
+    if res.status != "installed" or res.problems:
+        raise SystemExit(f"[multi] 原生安装完整包失败（{res.status}）：{'；'.join(res.problems[:5])}")
+    return res.install_receipt
 
-    ps_tpl = subprocess.run(
-        ["node", "-r", ts_reg, "scripts/extension.ts", "prepare-skill", "--plugin", "devops", "--skill", "story",
-         "--project-root", str(template), "--json"],
-        cwd=str(tpl_harness), env=clean_env, capture_output=True, text=True, encoding="utf-8", errors="replace",
-    )
-    if ps_tpl.returncode != 0:
-        raise SystemExit(f"[multi] 离线重装后 prepare-skill 失败（退出 {ps_tpl.returncode}）：{(ps_tpl.stdout + ps_tpl.stderr).strip()[:600]}")
-    tpl_entries = tpl_base / "skills" / "story-adaptation" / "scripts" / "entries.mjs"
-    chk_tpl = subprocess.run(["node", str(tpl_entries), "--project-root", str(template), "--action", "check"],
-                             cwd=str(template), env=clean_env, capture_output=True, text=True, encoding="utf-8", errors="replace")
-    if chk_tpl.returncode != 0:
-        raise SystemExit(f"[multi] 离线重装后 entries --action check 失败（退出 {chk_tpl.returncode}）：{(chk_tpl.stdout + chk_tpl.stderr).strip()[:600]}")
-    tpl_scan = tpl_base / "skills" / "story-adaptation" / "scripts" / "adapt-scan.mjs"
-    st_tpl = subprocess.run(["node", str(tpl_scan), "--status", "--target", str(template)],
-                            cwd=str(template), env=clean_env, capture_output=True, text=True, encoding="utf-8", errors="replace")
-    if st_tpl.returncode not in (0, 1) or not st_tpl.stdout.strip().startswith("{"):
-        raise SystemExit(f"[multi] 离线重装后 adapt-scan --status 异常：{(st_tpl.stdout + st_tpl.stderr).strip()[:600]}")
-    st_tpl_doc = json.loads(st_tpl.stdout)
-    if st_tpl_doc.get("error"):
-        raise SystemExit(f"[multi] 离线重装后 adapt-scan --status 报错：{st_tpl_doc.get('error')}")
 
-    demo_files = {r for r in publish_to_demo.enumerate_source(demo_ext) if not r.startswith(("devops/.adapt/", ".adapt/"))}
-    tpl_files = {r for r in publish_to_demo.enumerate_source(installed) if not r.startswith(("devops/.adapt/", ".adapt/"))}
-    demo_equal = (demo_files == tpl_files and all(_files_equal_text_lf_or_binary(demo_ext / r, installed / r) for r in demo_files))
-    st_target = st_tpl_doc.get("target") or {}
-    pkg_version = str(new_pkg.get("version") or "")
+def _reinstall_adapted(template: Path, package: Path) -> dict[str, Any]:
+    """`adapted` 初态：卸下 demo 里的旧插件，装本次的完整包，放入夹具里拆分后的项目知识，恢复绑定改挂与停用选择。
+
+    `adapters/` 归完整包：旧件不回填，装后用的就是包内版本。demo 的旧知识还没拆成企业、项目两处，不带过来。
+    """
+    devops = template / "doc" / "extensions" / "devops"
+    before = _host_devops(template)
+    _extension_cli(template, "卸载旧 devops", "uninstall", "devops")
+    if devops.exists():
+        shutil.rmtree(devops)
+    receipt = _install_package(template, package)
+    shutil.copytree(PROJECT_KNOWLEDGE, devops / "knowledge")
+    bindings = (yaml.safe_load((devops / "manifest.yaml").read_text(encoding="utf-8")) or {}).get("bindings") or {}
+    for key, override in (before.get("binding_overrides") or {}).items():
+        if key in bindings and isinstance(override, dict) and override.get("at"):
+            phase = ["--phase", str(override["phase"])] if override.get("phase") else []
+            _extension_cli(template, f"恢复绑定覆盖 {key} ", "enable", "devops", key, "--at", str(override["at"]), *phase)
+    for key, value in (before.get("bindings") or {}).items():
+        if key in bindings and value is False:
+            _extension_cli(template, f"恢复停用绑定 {key} ", "disable", "devops", key)
+    if before.get("enabled", True) is False:
+        _extension_cli(template, "恢复停用插件", "disable", "devops")
+    return receipt
+
+
+def _demo_candidate(template: Path, package: Path) -> dict[str, Any]:
+    """正式运行只装已提交的 demo 候选里的那一份包：`template` 刚从 demo 提交复制出来、还没有装卸过，逐件核它与本次要装的完整包相同。
+
+    项目知识、适配状态和启停按场景可以不同，不在这项核对里。返回候选机制文件的身份，供装完再比一次。
+    """
+    installed = template / "doc" / "extensions"
+    problems = _package_problems(package, installed / "devops", _host_devops(template).get("files") or {})
+    if problems:
+        raise SystemExit("[multi] 已提交的 demo 候选与本次组出的完整包不是同一份交付内容，正式运行不装没有批准提交过的包"
+                         f"（先同步并提交 demo，或改用离线开发源模式）：{'；'.join(problems[:8])}")
+    return installed_identity(installed)["mechanism"]
+
+
+def _install_deferred(template: Path, package: Path) -> dict[str, Any]:
+    """`complete_deferred` 初态：移去 demo 带来的扩展目录、宿主桥与入口段，经原生动作首次装完整包并选稍后。
+
+    不发任何启停命令：各绑定开关就是安装动作写下的那一份。
+    """
+    installed = template / "doc" / "extensions"
+    _extension_cli(template, "卸载旧 devops", "uninstall", "devops")
+    shutil.rmtree(installed)
+    receipt = _install_package(template, package)
+    chosen = publish_to_demo.run_post_install_adapt_prompt(receipt, template, choice_provider=lambda _prompt: "later")
+    if chosen["status"] != "deferred_by_user":
+        raise SystemExit(f"[multi] 稍后适配没有走成：{chosen['status']} {chosen.get('reason') or ''}")
+    return receipt
+
+
+def _verify_initial_state(template: Path, package: Path, state: str) -> dict[str, Any]:
+    """起跑前核初态，只读出实际值，不代开也不代关。返回写进装配记录的那一段。"""
+    devops = template / "doc" / "extensions" / "devops"
+    host = _host_devops(template)
+    problems = _package_problems(package, devops, host.get("files") or {})
+    if problems:
+        raise SystemExit(f"[multi] 模板里的插件与本次组出的完整包不同：{'；'.join(problems[:8])}")
+    if host.get("enabled") is not True:
+        raise SystemExit("[multi] 模板里的 devops 没有启用")
+    declared = (yaml.safe_load((package / "manifest.yaml").read_text(encoding="utf-8")) or {}).get("bindings") or {}
+    chosen = dict(host.get("bindings") or {})
+    has_catalog = (devops / "knowledge" / "manifest.yaml").is_file()
+    if state == "complete_deferred":
+        native = {key: decl.get("enabled_by_default") is not False for key, decl in declared.items()}
+        if (devops / "knowledge").exists() or (devops / ".adapt").exists():
+            raise SystemExit("[multi] 稍后适配的模板里已经有项目知识或适配过程件")
+        if chosen != native:
+            changed = sorted(key for key in {*chosen, *native} if chosen.get(key) != native.get(key))
+            raise SystemExit(f"[multi] 稍后适配模板的启停与原生安装写下的不同：{changed}")
+    elif not has_catalog:
+        raise SystemExit("[multi] 已适配的模板缺少项目知识清单 devops/knowledge/manifest.yaml")
+    scripts = devops / "base" / "skills" / "story-adaptation" / "scripts"
+    _extension_cli(template, "prepare-skill ", "prepare-skill", "--plugin", "devops", "--skill", "story")
+    _run_node(template, "宿主入口核对 entries --action check ", str(scripts / "entries.mjs"),
+              "--project-root", str(template), "--action", "check")
+    status = json.loads(_run_node(template, "adapt-scan --status ", str(scripts / "adapt-scan.mjs"),
+                                  "--status", "--target", str(template)))
+    if status.get("error"):
+        raise SystemExit(f"[multi] adapt-scan --status 报错：{status['error']}")
+    complete = status.get("adaptation_complete") is True
+    if state == "complete_deferred" and complete:
+        raise SystemExit("[multi] 稍后适配的模板却被判为已适配")
+    registered = (status.get("knowledge") or {}).get("registered") or {}
     return {
-        "mode": "offline_dev_source_reinstall",
-        "status": "installed_offline_dev_source",
-        "source_version": pkg_version,
-        "adapted_for": str(st_target.get("adapted_for") or ""),
-        "reviewed_knowledge_digest": str(st_target.get("reviewed_knowledge_digest") or ""),
-        "adaptation_complete": bool(st_tpl_doc.get("adaptation_complete") is True),
-        "pending_reasons": list(st_tpl_doc.get("pending_reasons") or []),
-        "comparison_mode": "text_lf_normalized_binary_exact",
-        "base_examples_cleaned": True, "base_examples_absent": True,
-        "demo_template_equal": demo_equal,
-        "base_matches_dev_source": True,
-        "target_owned_matches_demo": True,
-        "install_receipt": res.install_receipt,
+        "initial_state": state, "bindings": chosen, "source_version": _package_version(package),
+        "adapted_for": str(registered.get("adapted_for") or ""),
+        "reviewed_knowledge_digest": str(registered.get("reviewed_knowledge_digest") or ""),
+        "adaptation_complete": complete, "pending_reasons": list(status.get("pending_reasons") or []),
     }
 
 
-def install_dev_source(template: Path, *, strict: bool | None = None, offline_dev_source: bool = False) -> dict[str, Any]:
-    """核验 template 消费的是已提交且与开发源同源的 2.0 demo 候选（正式模式），或在显式离线开发源模式下走原生重装。"""
+def _package_version(package: Path) -> str:
+    return str((yaml.safe_load((package / "manifest.yaml").read_text(encoding="utf-8")) or {}).get("version") or "")
+
+
+#: 旧布局残留：出现任何一件都说明模板不是 2.0 正式布局
+LEGACY_LAYOUT = ("base", "adaptation.yaml", "knowledge", "devops/adaptation.yaml", "devops/knowledge-review.md",
+                 "devops/base/package-manifest.yaml", "devops/base/examples", "devops/base/.gitignore")
+
+
+def install_dev_source(template: Path, package: Path, *, strict: bool | None = None, offline_dev_source: bool = False,
+                       initial_state: str = "adapted") -> dict[str, Any]:
+    """让模板用上本次组出的完整包，并核初态。
+
+    正式模式的两种初态都先证明 demo 已提交的安装就是这一份包：`adapted` 只核不装，`complete_deferred` 核过才卸下重装。
+    离线开发源模式由原生动作现装，记录里单列，不算正式候选。
+    """
+    if initial_state not in INITIAL_STATES:
+        raise SystemExit(f"[multi] 不认识的模板初态 {initial_state}：只有 {'、'.join(INITIAL_STATES)}")
     if offline_dev_source and strict is True:
         raise SystemExit("[multi] 正式严格模式禁止启用 offline_dev_source")
     strict_mode = False if offline_dev_source else (_is_formal_repo_demo() if strict is None else strict)
     installed = template / "doc" / "extensions"
-    demo_ext = DEMO_ROOT / "doc" / "extensions"
-    host_file = installed / "manifest.yaml"
-    pkg_file = installed / "devops" / "manifest.yaml"
-    biz_manifest = installed / "devops" / "knowledge" / "manifest.yaml"
-    tpl_base = installed / "devops" / "base"
-    # 严格校验 2.0 联合切换布局，拒绝仅旧布局与新旧混搭（已退出旧 compose_extension_files 合成安装分支）
-    legacy_forbidden = [
-        installed / "base",
-        installed / "adaptation.yaml",
-        installed / "knowledge",
-        installed / "devops" / "adaptation.yaml",
-        installed / "devops" / "knowledge-review.md",
-        tpl_base / "package-manifest.yaml",
-        tpl_base / "examples",
-        tpl_base / ".gitignore",
-    ]
-    found_legacy = [p.relative_to(installed).as_posix() for p in legacy_forbidden if p.exists()]
+    found_legacy = [rel for rel in LEGACY_LAYOUT if (installed / rel).exists()]
     if found_legacy:
         raise SystemExit(f"[multi] 正式 2.0 候选拒绝旧布局或新旧混搭残留：{found_legacy}")
-    if not host_file.is_file():
-        raise SystemExit(f"[multi] 正式 2.0 候选缺少 host 根清单：{host_file}")
-    host_doc = yaml.safe_load(host_file.read_text(encoding="utf-8")) or {}
-    host_devops = (host_doc.get("plugins") or {}).get("devops") or {}
-    if str(host_doc.get("schema_version") or "") != "2.0" or host_doc.get("kind") != "host" or host_devops.get("enabled") is not True:
-        raise SystemExit(f"[multi] 正式 2.0 候选 host 根清单登记异常（须 schema_version=2.0, kind=host, plugins.devops.enabled=true）：{host_file}")
-    if not pkg_file.is_file():
-        raise SystemExit(f"[multi] 正式 2.0 候选缺少插件清单 devops/manifest.yaml（拒绝回退旧布局或合成安装）：{pkg_file}")
-    if not tpl_base.is_dir():
-        raise SystemExit(f"[multi] 正式 2.0 候选缺少 devops/base 目录：{tpl_base}")
-    if not biz_manifest.is_file():
-        raise SystemExit(f"[multi] 正式 2.0 候选缺少业务知识清单与游标 devops/knowledge/manifest.yaml（拒绝回退合成安装）：{biz_manifest}")
-    if not demo_ext.is_dir():
-        raise SystemExit(f"[multi] 正式候选缺少 demo 扩展目录：{demo_ext}")
-    dev_pkg_file = DEV_SOURCE / "devops" / "manifest.yaml"
-    dev_base = DEV_SOURCE / "devops" / "base"
-    if not dev_pkg_file.is_file() or not dev_base.is_dir():
-        raise SystemExit(f"[multi] 开发源缺少 2.0 插件 manifest.yaml 或 devops/base：{DEV_SOURCE}")
-    if offline_dev_source and not strict_mode:
-        return _offline_reinstall_dev_source(template, demo_ext, dev_pkg_file, dev_base)
-    if not _files_equal_text_lf_or_binary(dev_pkg_file, pkg_file):
-        raise SystemExit("[multi] demo/template 的 devops/manifest.yaml 与开发源不同源（禁止静默替换，先同步 demo）")
-    pkg_version = str((yaml.safe_load(pkg_file.read_text(encoding="utf-8")) or {}).get("version") or "")
-    # 1) 核 template/doc/extensions 与已提交 demo/doc/extensions 同源（文本 LF 规范化、非文本原字节；排除本机 .adapt/ 运行态）
-    demo_files = {r for r in publish_to_demo.enumerate_source(demo_ext) if not r.startswith(("devops/.adapt/", ".adapt/"))}
-    tpl_files = {r for r in publish_to_demo.enumerate_source(installed) if not r.startswith(("devops/.adapt/", ".adapt/"))}
-    if demo_files != tpl_files:
-        raise SystemExit(f"[multi] template 与 demo/doc/extensions 文件集不同：多出 {sorted(tpl_files - demo_files)[:5]}、"
-                         f"缺少 {sorted(demo_files - tpl_files)[:5]}")
-    demo_diff = [rel for rel in sorted(demo_files) if not _files_equal_text_lf_or_binary(demo_ext / rel, installed / rel)]
-    if demo_diff:
-        raise SystemExit(f"[multi] template 与 demo/doc/extensions 内容不同（文本按 LF 规范化、非文本按原字节）：{demo_diff[:5]}")
-    # 2) 核 template/doc/extensions/devops/base 与开发源 extensions/devops/base 同源
-    dev_rel = set(publish_to_demo.enumerate_source(dev_base))
-    tpl_base_rel = set(publish_to_demo.enumerate_source(tpl_base))
-    if dev_rel != tpl_base_rel:
-        raise SystemExit(f"[multi] demo/template 的 devops/base 与开发源不同源（禁止静默替换，先同步 demo）："
-                         f"多出 {sorted(tpl_base_rel - dev_rel)[:5]}、缺少 {sorted(dev_rel - tpl_base_rel)[:5]}")
-    base_diff = [rel for rel in sorted(dev_rel) if not _files_equal_text_lf_or_binary(dev_base / rel, tpl_base / rel)]
-    if base_diff:
-        raise SystemExit(f"[multi] demo/template 的 devops/base 与开发源内容不同（禁止静默替换，先同步 demo）：{base_diff[:5]}")
-    # 3) 在 demo 上执行完整 adapt-scan.mjs --check，在干净 template 上执行 prepare-skill、--status（唯一完成真源 adaptation_complete）与 entries --action check
-    clean_env = _clean_subprocess_env()
-    demo_scan = demo_ext / "devops" / "base" / "skills" / "story-adaptation" / "scripts" / "adapt-scan.mjs"
-    chk_demo = subprocess.run(["node", str(demo_scan), "--check"], cwd=str(DEMO_ROOT), env=clean_env,
-                              capture_output=True, text=True, encoding="utf-8", errors="replace")
-    if chk_demo.returncode != 0:
-        raise SystemExit(f"[multi] demo 扩展核对失败（adapt-scan --check 退出 {chk_demo.returncode}）："
-                         f"{(chk_demo.stdout + chk_demo.stderr).strip()[:600]}")
-    tpl_harness = template / "framework" / "harness"
-    ts_reg = str(tpl_harness / "node_modules" / "ts-node" / "register" / "transpile-only")
-    ps_tpl = subprocess.run(
-        ["node", "-r", ts_reg, "scripts/extension.ts", "prepare-skill", "--plugin", "devops", "--skill", "story",
-         "--project-root", str(template), "--json"],
-        cwd=str(tpl_harness), env=clean_env, capture_output=True, text=True, encoding="utf-8", errors="replace",
-    )
-    if ps_tpl.returncode != 0:
-        raise SystemExit(f"[multi] template 2.0 本机激活准备失败（prepare-skill 退出 {ps_tpl.returncode}）："
-                         f"{(ps_tpl.stdout + ps_tpl.stderr).strip()[:600]}")
-    tpl_scan = tpl_base / "skills" / "story-adaptation" / "scripts" / "adapt-scan.mjs"
-    st_tpl = subprocess.run(["node", str(tpl_scan), "--status", "--target", str(template)],
-                            cwd=str(template), env=clean_env, capture_output=True, text=True, encoding="utf-8", errors="replace")
-    if st_tpl.returncode != 0:
-        raise SystemExit(f"[multi] template 洁净态 --status 失败：{(st_tpl.stdout + st_tpl.stderr).strip()[:600]}")
-    st_tpl_doc = json.loads(st_tpl.stdout)
-    if st_tpl_doc.get("adaptation_complete") is not True:
-        raise SystemExit(f"[multi] template 洁净态未达已适配（产品 adaptation_complete!=true，缺项={st_tpl_doc.get('pending_reasons')}）：{st_tpl.stdout[:600]}")
-    tpl_entries = tpl_base / "skills" / "story-adaptation" / "scripts" / "entries.mjs"
-    chk_tpl = subprocess.run(["node", str(tpl_entries), "--project-root", str(template), "--action", "check"],
-                             cwd=str(template), env=clean_env, capture_output=True, text=True, encoding="utf-8", errors="replace")
-    if chk_tpl.returncode != 0:
-        raise SystemExit(f"[multi] template 宿主入口核对失败（entries --action check 退出 {chk_tpl.returncode}）："
-                         f"{(chk_tpl.stdout + chk_tpl.stderr).strip()[:600]}")
-    st_target = st_tpl_doc.get("target") or {}
-    return {
-        "status": "verified_demo_candidate", "source_version": pkg_version,
-        "adapted_for": str(st_target.get("adapted_for") or ""),
-        "reviewed_knowledge_digest": str(st_target.get("reviewed_knowledge_digest") or ""),
-        "comparison_mode": "text_lf_normalized_binary_exact",
-        "base_examples_cleaned": True, "base_examples_absent": True,
-        "demo_template_equal": True, "base_matches_dev_source": True, "changed": 0,
-    }
+    receipt, candidate = None, None if offline_dev_source else _demo_candidate(template, package)
+    if initial_state == "complete_deferred":
+        receipt = _install_deferred(template, package)
+    elif offline_dev_source and not strict_mode:
+        receipt = _reinstall_adapted(template, package)
+    dev = publish_to_demo.enumerate_source(DEV_SOURCE / "devops" / "base")
+    drift = [r for r in dev if not (installed / "devops" / "base" / r).is_file()
+             or not _files_equal_text_lf_or_binary(DEV_SOURCE / "devops" / "base" / r, installed / "devops" / "base" / r)]
+    if drift:
+        raise SystemExit(f"[multi] 模板的 devops/base 与开发源不同源（先同步 demo，不静默替换）：{drift[:5]}")
+    state = _verify_initial_state(template, package, initial_state)
+    if receipt is not None:
+        if candidate:
+            drift_now = identity_drift(candidate, installed_identity(installed)["mechanism"])
+            if not drift_now.get("clean"):
+                raise SystemExit(f"[multi] 首次安装写下的插件与已提交的 demo 候选不同：{drift_now}")
+        return {"mode": "native_install", "status": "installed_demo_candidate" if candidate else "installed_offline_dev_source",
+                **({"demo_candidate_digest": candidate["digest"]} if candidate else {}), **state, "install_receipt": receipt}
+    if not state["adaptation_complete"]:
+        raise SystemExit(f"[multi] 模板洁净态未达已适配（缺项={state['pending_reasons']}）")
+    demo_ext = DEMO_ROOT / "doc" / "extensions"
+    before, after = (tree_identity(root) for root in (demo_ext, installed))
+    if before["digest"] != after["digest"]:
+        raise SystemExit(f"[multi] 模板与已提交的 demo 扩展不同：{identity_drift(before, after)}")
+    _run_node(DEMO_ROOT, "demo 扩展核对 adapt-scan --check ",
+              str(demo_ext / "devops" / "base" / "skills" / "story-adaptation" / "scripts" / "adapt-scan.mjs"), "--check")
+    return {"mode": "committed_demo", "status": "verified_demo_candidate", **state}
 
 
 #: 本轮被测 Framework 组合的固定输入：发布提交里的 framework 子树、树 OID、相对它的本地宿主补丁、须纳入物化的 adapter。
@@ -744,8 +702,29 @@ def tree_identity(root: Path) -> dict[str, Any]:
         }
     except Exception as exc:  # noqa: BLE001
         return {"readable": False, "reason": str(exc)}
+    return _identity(files)
+
+
+def _identity(files: dict[str, str]) -> dict[str, Any]:
     digest = hashlib.sha256(json.dumps(files, sort_keys=True).encode("utf-8")).hexdigest()
     return {"readable": True, "digest": digest, "files": files}
+
+
+def installed_identity(ext_root: Path) -> dict[str, dict[str, Any]]:
+    """已装扩展分两份身份：`mechanism` 只含宿主登记的受管文件；`project` 是其余全部——项目知识、宿主选择和未登记文件。
+
+    运行中合法写项目知识或改启停是业务变化，不能算成被测机制被改。
+    """
+    whole = tree_identity(ext_root)
+    try:
+        host = yaml.safe_load((ext_root / "manifest.yaml").read_text(encoding="utf-8"))
+        managed = {f"devops/{rel}" for rel in host["plugins"]["devops"]["files"]}
+    except (OSError, yaml.YAMLError, KeyError, TypeError) as exc:
+        return {"mechanism": {"readable": False, "reason": f"读不出宿主受管登记：{exc!r}"}, "project": whole}
+    if not whole["readable"]:
+        return {"mechanism": whole, "project": whole}
+    return {"mechanism": _identity({r: d for r, d in whole["files"].items() if r in managed}),
+            "project": _identity({r: d for r, d in whole["files"].items() if r not in managed})}
 
 
 def identity_drift(before: dict[str, Any] | None, after: dict[str, Any]) -> dict[str, Any]:
@@ -760,6 +739,9 @@ def identity_drift(before: dict[str, Any] | None, after: dict[str, Any]) -> dict
 
 def framework_identity(root: Path) -> dict[str, Any]:
     """接入的 Framework 发布身份：取发布件清单本身，读不到如实记。"""
+    reader = root / "framework" / "harness" / "extension-read.cjs"
+    if reader.is_file() and "host-read.json" in reader.read_text(encoding="utf-8", errors="replace"):
+        raise SystemExit(f"[multi] {reader} 是离线用例的固定回件，不是被测 Framework 的读口，不装配")
     manifest = read_json(root / "framework" / "RELEASE-MANIFEST.json", None)
     if not isinstance(manifest, dict):
         return {"readable": False}
@@ -1120,10 +1102,11 @@ def _install_offline_framework_override(template: Path) -> dict[str, Any]:
     }
 
 
-def create_workspace_template(suite_root: Path, suite_id: str, *, offline_dev_source: bool = False) -> tuple[Path, Path]:
-    """建一份短路径全中性的工作区模板：demo 消费工程减去运行态，换上被测 Framework，再装上当前开发源。
+def create_workspace_template(suite_root: Path, suite_id: str, *, offline_dev_source: bool = False,
+                              initial_state: str = "adapted") -> tuple[Path, Path]:
+    """建一份短路径全中性的工作区模板：demo 消费工程减去运行态，换上被测 Framework，再装上本次组出的完整包。
 
-    顺序固定：核 demo（结构正确、git 干净）→ 分配短随机中性目录 → 复制 → 换被测 Framework 并原生物化 → 装开发源 → 核同源 →
+    顺序固定：核 demo（结构正确、git 干净）→ 分配短随机中性目录 → 复制 → 换被测 Framework 并原生物化 → 组包并装 → 核初态 →
     核 demo 仍干净。任一步不成立即停，template 作废、不建 Case。发布基线（demo）与开发版（template）不混装。
     """
     use_offline_override = os.environ.get("STORY_TEST_FRAMEWORK_ROOT") is not None
@@ -1157,7 +1140,12 @@ def create_workspace_template(suite_root: Path, suite_id: str, *, offline_dev_so
         if rewritten != raw_hooks:
             codex_hooks.write_bytes(rewritten.encode("utf-8"))
     framework = _install_offline_framework_override(template) if use_offline_override else install_framework_under_test(template)
-    installed = install_dev_source(template, offline_dev_source=offline_dev_source)
+    with tempfile.TemporaryDirectory(prefix="story-packages-") as tmp:
+        base_package, complete_package = build_packages(Path(tmp))
+        installed = install_dev_source(template, complete_package, offline_dev_source=offline_dev_source,
+                                       initial_state=initial_state)
+        packages = {"base_package": tree_identity(base_package), "complete_package": tree_identity(complete_package)}
+    template_identity = installed_identity(template / "doc" / "extensions")
     if demo_check(allow_candidate_framework_dirty=use_offline_override) != demo_head or (
         use_offline_override and publish_to_demo.git_dirty(DEMO_ROOT) != demo_dirty_before
     ):
@@ -1178,12 +1166,13 @@ def create_workspace_template(suite_root: Path, suite_id: str, *, offline_dev_so
             + ["other Case inputs", "historical suite data"]),
         "installed": installed,
         "neutralized_runtime_identity": stripped_identity,
-        # 被测对象的身份：发行包（含样例）、已提交 demo 安装态、装进 template 的已安装态、发布的 Framework；结束时与它比较
+        # 六种身份各取自己的实际目录，不互相代填：改的源码、交付的两种包、demo 装的、这次运行用的、工程自己带来的；另加 Framework
         "identity": {
             "dev_source": tree_identity(DEV_SOURCE),
-            "distribution_package": tree_identity(DEV_SOURCE),
-            "demo_installed": tree_identity(DEMO_ROOT / "doc" / "extensions"),
-            "template_extension": tree_identity(template / "doc" / "extensions"),
+            **packages,
+            "demo_installed": installed_identity(DEMO_ROOT / "doc" / "extensions")["mechanism"],
+            "template_installed": template_identity["mechanism"],
+            "project_assets": template_identity["project"],
             "framework": framework_identity(template),
         },
         "case_seeded": {},
@@ -1381,8 +1370,8 @@ def create_case_workspace(suite: dict[str, Any], case: dict[str, Any]) -> Path:
     baseline = snapshot_workspace_sources(workspace)
     case["workspace_baseline"] = str(case_root / "workspace-baseline.json")
     write_json(Path(case["workspace_baseline"]), baseline)
-    # 这个 Case 起跑时的机制身份：结束时核被测模型有没有改过它
-    write_json(case_root / "mechanism-baseline.json", tree_identity(workspace / "doc" / "extensions"))
+    # 这个 Case 起跑时的两份身份：机制结束时核被测模型有没有改过它，工程自有资产的变化另记
+    write_json(case_root / "mechanism-baseline.json", installed_identity(workspace / "doc" / "extensions"))
     return workspace
 
 
@@ -1702,7 +1691,7 @@ def process_retryable_failures(suite: dict[str, Any]) -> None:
 
     retry_limit = int((suite.get("cli_configuration_group") or {})
                       .get("retry_policy", CLI_RETRY_POLICY)
-                      .get("content_rejection_retries_per_config", 1))
+                      .get("content_rejection_retries_per_config", 0))
     for record in records:
         if record.get("status") != "cli_failed":
             continue
@@ -4498,8 +4487,9 @@ def poll_suite(suite: dict[str, Any], wait_sec: int, max_chars: int,
 def mechanism_contamination(suite: dict[str, Any] | None = None) -> dict[str, Any]:
     """被测对象在本轮有没有变 —— 与起跑基线比身份，**哨兵，不是拦截器**。
 
-    分三件报，互不推断：维护仓开发源与起跑时比；每个 Case 工作区里的机制与它起跑时比（被测模型改了机制）；
-    业务源码变化另有工作区快照管。主仓原本就有未提交改动不等于污染——只比本轮前后。
+    分开报，互不推断：维护仓开发源与起跑时比；每个 Case 工作区里宿主登记的受管文件与它起跑时比（被测模型改了机制）；
+    项目知识、宿主选择与未登记文件的变化列在 `project_changes`，是业务变化，不判污染；业务源码另有工作区快照管。
+    主仓原本就有未提交改动不等于污染——只比本轮前后。
     基线缺失或读不出标「无法核实」，不当干净。
     """
     suite = suite or {}
@@ -4510,8 +4500,12 @@ def mechanism_contamination(suite: dict[str, Any] | None = None) -> dict[str, An
     for case_id, record in (suite.get("case_states") or {}).items():
         workspace = record.get("workspace")
         before = read_json(Path(str(suite.get("bundle_root", ""))) / "cases" / str(case_id) / "mechanism-baseline.json", None)
-        cases[case_id] = identity_drift(before, tree_identity(Path(str(workspace)) / "doc" / "extensions")) \
-            if workspace else {"verified": False, "reason": "没有工作区"}
+        if not workspace:
+            cases[case_id] = {"verified": False, "reason": "没有工作区"}
+            continue
+        after = installed_identity(Path(str(workspace)) / "doc" / "extensions")
+        cases[case_id] = {**identity_drift((before or {}).get("mechanism"), after["mechanism"]),
+                          "project_changes": identity_drift((before or {}).get("project"), after["project"])}
     checked = dev.get("verified") and all(c.get("verified") for c in cases.values())
     clean = bool(checked) and dev.get("clean") and all(c.get("clean") for c in cases.values())
     return {"checked": bool(checked), "clean": bool(clean), "dev_source": dev, "case_mechanism": cases}
@@ -4808,7 +4802,8 @@ def create_suite(plans: list[CasePlan], suite_id: str, jobs: int,
                  continue_end_at: str | None = None,
                  non_sandbox_authorized: bool = False,
                  preserve_current_features: bool = False,
-                 authorize_update: bool = False) -> tuple[Path, dict[str, Any]]:
+                 authorize_update: bool = False,
+                 initial_state: str = "adapted") -> tuple[Path, dict[str, Any]]:
     if jobs <= 0:
         raise SystemExit("[multi] --jobs 必须大于 0")
     if not non_sandbox_authorized:
@@ -4831,7 +4826,7 @@ def create_suite(plans: list[CasePlan], suite_id: str, jobs: int,
     previous_run_cleanup = cleanup_previous_test_runs(path, suite_id)
     migration = migrate_existing_features(path)
     feature_archive_path = migration.get("destination_root")
-    workspace_template, workspace_root = create_workspace_template(path, suite_id)
+    workspace_template, workspace_root = create_workspace_template(path, suite_id, initial_state=initial_state)
     cli_registry = write_cli_registry(path, Path(workspace_template or DEMO_ROOT))
     plan_map = {plan.case_id: plan for plan in plans}
     suite: dict[str, Any] = {
@@ -4839,6 +4834,7 @@ def create_suite(plans: list[CasePlan], suite_id: str, jobs: int,
         "suite_id": suite_id,
         "status": "running",
         "authorize_update": bool(authorize_update),
+        "initial_state": initial_state,
         "started_at": now(),
         "updated_at": now(),
         "jobs": jobs,
@@ -5547,6 +5543,7 @@ try {
     const missing = [
       ...requiredAi.filter(k => typeof ai[k] !== 'function').map(k => `agent-invoke.${k}`),
       ...requiredAm.filter(k => typeof am[k] !== 'function').map(k => `adapter-model.${k}`),
+      ...(typeof am.dshSourceMetadata === 'function' && am.dshSourceMetadata.length !== 1 ? ['adapter-model.dshSourceMetadata(pin)'] : []),
     ];
     if (missing.length) {
       result.framework_interface_gap = `候选 Framework 缺少只读校验接口：${missing.join(', ')}`;
@@ -5566,7 +5563,7 @@ try {
     };
 
     try {
-      am.dshSourceMetadata(input.config_source, pin);
+      am.dshSourceMetadata(pin);
       result.foreground_model_ok = true;
     } catch (err) {
       result.foreground_model_ok = false;
@@ -5956,7 +5953,8 @@ def command_start(plans: list[CasePlan], suite_id: str, jobs: int,
                   continue_end_at: str | None = None,
                   non_sandbox_authorized: bool = False,
                   preserve_current_features: bool = False,
-                  authorize_update: bool = False) -> int:
+                  authorize_update: bool = False,
+                  initial_state: str = "adapted") -> int:
     # 只读后台角色预检在任何临时现场清理、doc/features 迁移或业务尝试前完成
     role_preflight = preflight_cli_roles(CLI_CONFIGURATIONS)
     if not role_preflight.get("ready"):
@@ -5968,7 +5966,7 @@ def command_start(plans: list[CasePlan], suite_id: str, jobs: int,
                                continue_case, continue_end_at,
                                non_sandbox_authorized,
                                preserve_current_features,
-                               authorize_update=authorize_update)
+                               authorize_update=authorize_update, initial_state=initial_state)
     suite["role_preflight"] = role_preflight
     save_suite(path / "suite.json", suite)
     prepare_suite_preflight(path, suite)
@@ -7798,6 +7796,8 @@ def main() -> int:
     parser.add_argument("case_ids", nargs="*")
     parser.add_argument("--all", action="store_true")
     parser.add_argument("--jobs", type=int, default=2)
+    parser.add_argument("--initial-state", choices=INITIAL_STATES, default=INITIAL_STATES[0],
+                        help="start：模板初态。adapted=沿用 demo 的知识与选择；complete_deferred=首次装完整包并选稍后适配")
     parser.add_argument("--suite-id", default="")
     parser.add_argument("--end-at", default="",
                         help="覆盖未指定继续 Case 的本轮终点（story / blueprint / design_handoff / phase:<阶段>）")
@@ -7876,7 +7876,7 @@ def main() -> int:
                              continue_case, continue_end_at,
                              args.authorize_non_sandbox,
                              args.preserve_current_features,
-                             args.authorize_update)
+                             args.authorize_update, args.initial_state)
 
     if not args.suite_id:
         raise SystemExit(f"[multi] {args.command} 必须提供 --suite-id")

@@ -1,27 +1,18 @@
 /**
- * 系统与本地批次取件、可读稿生成与批次回执读写（零宿主接入层依赖）。
+ * 系统与本地批次取件、可读稿生成与批次回执读写。
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { imageLinks } from '../../../../hooks/shared/markdown-links.mjs';
 import {
-  atomicWriteJson, canonicalJson, computeRemoteBaselineSha256, extensionRoot, isSystemRequirement,
-  normalizeRemoteAttachments, plainFeatureRoot, relDisplay, resolveAuthorizedPath, sha256Hex,
+  atomicWriteJson, canonicalJson, enterpriseUnavailable, extensionRoot, LEFTOVER_ENTERPRISE, plainFeatureRoot, readJsonOrNull, relDisplay, resolveAuthorizedPath, sha256Hex, sourceOf,
 } from '../../../../hooks/shared/paths.mjs';
 import {
-  IMG_EXTS, MD_EXTS, MaterialError, SYS_ROLES, cmpStr, derivedName, fileDigest, isLocalRef, isTextUtf8,
+  buildInventory, IMG_EXTS, MD_EXTS, MaterialError, SYS_ROLES, cmpStr, derivedName, fileDigest, isLocalRef, isTextUtf8,
   nowIso, posix, relinkMd, runDocxSvg, scanInbox, storedName,
 } from './material-inventory.mjs';
-
-/** 从原生 session_ref 解析最后一个 `#` 后的消息 ID；无效返回 null。 */
-export function parseSessionUserId(sessionRef) {
-  const raw = String(sessionRef ?? '').trim();
-  const hashIdx = raw.lastIndexOf('#');
-  if (hashIdx <= 0 || hashIdx >= raw.length - 1) return null;
-  const uid = raw.slice(hashIdx + 1).trim();
-  return uid || null;
-}
+import { asScope, deliveredBody, versionOf } from './publish-history.mjs';
 
 function saveBatchFile(root, dir, name, bytes) {
   const ref = suffix => resolveAuthorizedPath(root, [dir], path.join(dir, suffix));
@@ -41,7 +32,7 @@ function saveBatchFile(root, dir, name, bytes) {
 }
 
 // 原件先落到真实版本路径，再据该路径生成可读稿。相邻图片同名换版也会改变引用它的稿件。
-export function readBatch(root, dir, files, batch) {
+export function readBatch(root, dir, files, batch, { dropped = new Set() } = {}) {
   const { images, originals, items, missing } = batch;
   const save = (rel, buf) => saveBatchFile(root, dir, rel, buf);
   const refs = new Map();
@@ -120,7 +111,10 @@ export function readBatch(root, dir, files, batch) {
             if (link.external) continue;
             const file = link.path && path.resolve(to, link.path);
             const img = file && assets.get(relDisplay(root, file));
-            if (!img || !img.bytes || fileDigest(file) !== img.sha256) gaps.push(link.target);
+            if (!img || !img.bytes || fileDigest(file) !== img.sha256) {
+              if (!docx && link.path && dropped.has(keyOf(link.path))) missing.push({ kind: origin, status: 'excluded', reason: `${link.target} 已说明不采用` });
+              else gaps.push(link.target);
+            }
             else if (!item.assets.includes(img)) item.assets.push(img);
           }
         }
@@ -173,9 +167,17 @@ export function acquire(source, destination, options = null) {
   const feature = source?.feature === null ? null : String(source?.feature ?? locator).trim() || null;
   const requestedKind = String(source?.kind ?? 'auto').trim().toLowerCase();
   const explicitSourceDir = source?.sourceDir ? path.resolve(projectRoot, String(source.sourceDir)) : null;
-  const isLocal = requestedKind === 'local'
-    || Boolean(explicitSourceDir)
-    || (requestedKind !== 'system' && !isSystemRequirement(locator));
+  const origin = requestedKind === 'local' || explicitSourceDir ? { kind: 'local' } : sourceOf(projectRoot, locator);
+  if (origin.kind === 'unknown') {
+    return { ok: false, status: 'waiting', reason: 'enterprise_unavailable', unlock_condition: enterpriseUnavailable(origin.reason) };
+  }
+  const isLocal = origin.kind === 'local';
+  if (isLocal && (requestedKind === 'system' || /^system:/i.test(locator))) {
+    return {
+      ok: false, status: 'waiting', reason: 'invalid_system_locator',
+      unlock_condition: `${locator} 不能到企业系统取件：当前没有安装企业层，或该单号不属于企业系统。${origin.leftover ? LEFTOVER_ENTERPRISE : ''}`,
+    };
+  }
 
   const acquiredAt = nowIso();
   fs.mkdirSync(destAbs, { recursive: true });
@@ -186,13 +188,24 @@ export function acquire(source, destination, options = null) {
   if (isLocal) {
     const isExplicitLocalDir = Boolean(explicitSourceDir || locator.startsWith('local:'));
     const featureRoot = source?.featureRoot ? path.resolve(projectRoot, String(source.featureRoot)) : null;
-    const src = explicitSourceDir ?? (locator.startsWith('local:') ? path.resolve(projectRoot, locator.slice(6))
-      : path.join(featureRoot ?? plainFeatureRoot(projectRoot, feature), 'inbox'));
+    if (!isExplicitLocalDir) {
+      const home = featureRoot ?? plainFeatureRoot(projectRoot, feature), inv = buildInventory(projectRoot, { feature, featureRoot: home });
+      const take = (origin, id, rel) => files.some(f => f.origin === origin) || files.push({ origin, id, bytes: fs.readFileSync(path.join(home, ...rel.split('/'))), kind: 'local' });
+      for (const i of inv.items) {
+        const direct = i.origin === 'direct';
+        if (i.sha256 === null) { batch.missing.push({ kind: i.path, reason: i.reason }); continue; }
+        take(direct ? `direct/${i.path}` : i.path, direct ? i.key : `local:${i.path}`, direct ? i.path : `inbox/${i.path}`);
+        for (const a of i.assets ?? []) if (a.sha256) take(`direct/${a.path}`, `direct:${a.path}`, a.path);
+      }
+      if (!files.length) batch.missing.push({ kind: 'local_source', reason: `没有材料：${inv.feature_root}${origin.leftover ? `。${LEFTOVER_ENTERPRISE}` : ''}` });
+      return readBatch(projectRoot, destAbs, files, batch);
+    }
+    const src = explicitSourceDir ?? path.resolve(projectRoot, locator.slice(6));
     const stat = fs.lstatSync(src, { throwIfNoEntry: false });
     if (stat?.isSymbolicLink()) throw new MaterialError('本地来源不允许符号链接：' + relDisplay(projectRoot, src));
-    const paths = stat?.isFile() ? [src] : scanInbox(src, { destination: destAbs, filesOnly: true, excludeReviewDir: !isExplicitLocalDir }).sources;
+    const paths = stat?.isFile() ? [src] : scanInbox(src, { destination: destAbs, filesOnly: true, excludeReviewDir: false }).sources;
     if (!paths.length) batch.missing.push({ kind: 'local_source',
-      reason: (stat ? '没有材料：' : '来源不存在：') + relDisplay(projectRoot, src) });
+      reason: (stat ? '没有材料：' : '来源不存在：') + relDisplay(projectRoot, src) + (origin.leftover ? `。${LEFTOVER_ENTERPRISE}` : '') });
     for (const file of paths) {
       const origin = stat?.isFile() ? path.basename(file) : posix(path.relative(src, file));
       try {
@@ -204,20 +217,13 @@ export function acquire(source, destination, options = null) {
     return readBatch(projectRoot, destAbs, files, batch);
   }
 
-  // External system acquisition (strictly for explicit AR* / system requests)
   if (source?.allowNetwork === false) {
     return {
       ok: false, status: 'waiting', reason: 'network_disabled',
       unlock_condition: '当前取材调用禁止联网，无法访问外部需求系统；请提供本地材料或允许外部取材后重试。',
     };
   }
-  const ticket = locator.replace(/^system:/i, '').trim();
-  if (!isSystemRequirement(ticket)) {
-    return {
-      ok: false, status: 'waiting', reason: 'invalid_system_locator',
-      unlock_condition: `外部需求系统单号必须以 AR 开头，当前收到 ${ticket || '（空）'}。`,
-    };
-  }
+  const { ticket } = origin;
   const ext = extensionRoot(projectRoot);
   const storyJs = path.join(ext, 'devops', 'adapters', 'scripts', 'story.js');
   if (!fs.existsSync(storyJs)) {
@@ -228,9 +234,16 @@ export function acquire(source, destination, options = null) {
   }
   const adapterDirRel = relDisplay(projectRoot, path.dirname(storyJs));
   // 凭据由目标渠道在获权进程内部自行解析，通用层不探测个人配置也不向命令传递密钥
+  const ticketRoot = source?.featureRoot
+    ? resolveAuthorizedPath(projectRoot, [projectRoot], source.featureRoot)
+    : plainFeatureRoot(projectRoot, ticket);
+  let delivered;
+  try { delivered = deliveredBody(source.historyRoots ?? [ticketRoot], ticket); } catch (error) {
+    return { ok: false, status: 'waiting', reason: 'publish_history_unreadable', unlock_condition: `${error.message}。分不清平台上的正文是材料还是以前归档上去的稿，没有取件。先修好这份记录` };
+  }
   const remoteOut = fs.mkdtempSync(path.join(destAbs, 'remote-'));
   const run = spawnSync(process.execPath,
-    [storyJs, 'fetch', ticket, '--project-root', projectRoot, '--batch-dir', remoteOut],
+    [storyJs, 'fetch', ticket, '--project-root', projectRoot, '--batch-dir', remoteOut, ...(delivered ? ['--delivered-body', delivered] : [])],
     { cwd: projectRoot, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, timeout: 120_000 });
   let receipt = null;
   try { receipt = JSON.parse(run.stdout); } catch { /* 解析失败不臆断缺凭据，也不回显原始 stderr 或绝对路径 */ }
@@ -263,9 +276,6 @@ export function acquire(source, destination, options = null) {
     };
   }
   const { reviews, missing } = batch;
-  const ticketRoot = source?.featureRoot
-    ? resolveAuthorizedPath(projectRoot, [projectRoot], source.featureRoot)
-    : plainFeatureRoot(projectRoot, ticket);
   const safeRemoteReason = (row, fallback) => {
     const raw = String(row?.note ?? fallback ?? '').trim();
     if (!raw || /[A-Za-z]:\\|\/Users\/|\/home\/|Bearer\s|token|secret|password|authorization/i.test(raw)) return fallback;
@@ -333,31 +343,10 @@ export function acquire(source, destination, options = null) {
       title: row.title, revision, authority: row.authority, source_kind: row.source_kind || role,
       reused: status === 'same', fetch_status: status, saved: stored.path,
     });
-    if (role === 'AR' && revision && bytes.length) {
-      if (receipt.remote_attachments_complete === true) {
-        const normalizedAtts = normalizeRemoteAttachments(receipt.remote_attachments);
-        const compositeSha = normalizedAtts ? computeRemoteBaselineSha256(sha256, normalizedAtts) : null;
-        if (compositeSha) {
-          batch.remote_baseline = { revision, sha256: compositeSha };
-          batch.remote_attachments = normalizedAtts;
-        } else {
-          batch.baseline_gap = '远端受管附件清单格式异常，不具备覆盖基线';
-        }
-      } else {
-        batch.baseline_gap = '本次仅取得正文但未确认远端受管附件范围，不具备覆盖基线';
-      }
-    }
   }
-  if (!batch.remote_baseline && !batch.baseline_gap) batch.baseline_gap = '本次未取得可核的本单远端正文和版本，不具备覆盖依据';
+  try { batch.remote_baseline = versionOf(asScope(receipt.remote_scope)) ?? { kind: 'absent' }; } catch { batch.baseline_gap = '本次没有取到平台上正文、附件和版本的完整现状，以后写回前要重新核'; }
   const result = readBatch(projectRoot, destAbs, files, { ...batch, fetched_at: receipt.fetchedAt,
     parent_no: receipt.parentNo, rr_no: receipt.rrNo });
-
-  const sessionRef = typeof options?.sessionRef === 'string' && options.sessionRef.trim() ? options.sessionRef.trim() : null;
-  const userId = sessionRef ? parseSessionUserId(sessionRef) : null;
-  if (sessionRef) {
-    result.session_ref = sessionRef;
-    if (userId) result.user_id = userId;
-  }
 
   if (options?.saveBatchReceipt) {
     const receiptAbs = resolveAuthorizedPath(projectRoot, [destAbs], path.join(destAbs, '.batch-receipt.json'));
@@ -408,11 +397,8 @@ export function acquire(source, destination, options = null) {
       fetchedAt: receipt.fetchedAt ?? acquiredAt,
       acquired_at: acquiredAt,
       batch_dir: relDisplay(projectRoot, destAbs),
-      ...(sessionRef ? { session_ref: sessionRef } : {}),
-      ...(userId ? { user_id: userId } : {}),
       remote_baseline: hasFailed ? null : (result.remote_baseline ?? null),
-      remote_attachments: hasFailed ? null : (result.remote_attachments ?? null),
-      baseline_gap: hasFailed ? '本次系统取件存在失败项，不刷新成功基线' : (result.baseline_gap ?? null),
+      baseline_gap: hasFailed ? '本次系统取件有失败的件，没有记平台版本' : (result.baseline_gap ?? null),
       ...(reviewOutRel ? { review_out: reviewOutRel } : {}),
       ...(receipt.delivery_return !== undefined ? { delivery_return: receipt.delivery_return } : {}),
       items: savedItems,
@@ -438,9 +424,8 @@ export function acquire(source, destination, options = null) {
   return result;
 }
 
-/** 读取并核验指定批次回执（严格只读、校验授权边界、批次目录、期望会话、单号与所有已取得原件字节摘要）。 */
-export function readVerifiedBatchReceipt(projectRoot, featureDir, feature, receiptPath, options = null) {
-  const { expectedSessionRef = null, allowHistorical = false } = options ?? {};
+/** 读取并核验指定批次回执（严格只读、校验授权边界、批次目录、单号与所有已取得原件字节摘要）。取件不证明用户选了什么。 */
+export function readVerifiedBatchReceipt(projectRoot, featureDir, feature, receiptPath) {
   const recRaw = String(receiptPath ?? '').trim();
   if (!recRaw) return { ok: false, error: '回执路径为空' };
   let recAbs;
@@ -477,16 +462,6 @@ export function readVerifiedBatchReceipt(projectRoot, featureDir, feature, recei
     }
     if (path.resolve(declaredBatchDir) !== path.resolve(recDir)) {
       return { ok: false, error: `系统回执声明的批次目录（${recDoc.batch_dir}）与回执实际所在目录不符` };
-    }
-  }
-  const wantSession = typeof expectedSessionRef === 'string' && expectedSessionRef.trim() ? expectedSessionRef.trim() : null;
-  const recSession = typeof recDoc.session_ref === 'string' && recDoc.session_ref.trim() ? recDoc.session_ref.trim() : null;
-  if (wantSession && !allowHistorical) {
-    if (!recSession) {
-      return { ok: false, error: `系统回执缺少发起会话引用（独立 init 取件），不可冒充本轮系统取件（期望 ${wantSession}）` };
-    }
-    if (recSession !== wantSession) {
-      return { ok: false, error: `系统回执属于会话 ${recSession}，与本轮期望会话 ${wantSession} 不一致` };
     }
   }
   const recItems = [];
@@ -572,12 +547,9 @@ export function readVerifiedBatchReceipt(projectRoot, featureDir, feature, recei
       rrNo: recDoc.rrNo ?? null,
       fetched_at: recDoc.fetchedAt ?? recDoc.fetched_at ?? null,
       acquired_at: recDoc.acquired_at ?? null,
-      session_ref: recSession,
-      user_id: recDoc.user_id ?? null,
       status: recDoc.status ?? (recDoc.ok === false ? 'partial_failed' : 'complete'),
       ok: recDoc.ok !== false,
       remote_baseline: recDoc.remote_baseline ?? null,
-      remote_attachments: recDoc.remote_attachments ?? null,
       baseline_gap: recDoc.baseline_gap ?? null,
       review_out: recDoc.review_out ?? null,
       delivery_return: recDoc.delivery_return ?? null,
@@ -589,30 +561,11 @@ export function readVerifiedBatchReceipt(projectRoot, featureDir, feature, recei
   };
 }
 
-/** 在本单 `materials/` 下只读查找与起始 `session_ref` 精确匹配的批次回执（无身份的独立 init 永不自动匹配）。 */
-export function findMatchingBatchReceipts(projectRoot, featureDir, feature, sessionRef) {
-  const want = String(sessionRef ?? '').trim();
-  if (!want) return { matches: [], invalid: [] };
-  const matDir = path.join(featureDir, 'materials');
-  if (!fs.existsSync(matDir) || !fs.statSync(matDir).isDirectory()) return { matches: [], invalid: [] };
-  const matches = [];
-  const invalid = [];
-  const entries = fs.readdirSync(matDir, { withFileTypes: true }).sort((a, b) => cmpStr(a.name, b.name));
-  for (const ent of entries) {
-    if (!ent.isDirectory() || ent.isSymbolicLink()) continue;
-    const candAbs = path.join(matDir, ent.name, '.batch-receipt.json');
-    if (!fs.existsSync(candAbs) || !fs.statSync(candAbs).isFile()) continue;
-    let raw;
-    try {
-      raw = JSON.parse(fs.readFileSync(candAbs, 'utf-8').replace(/^\uFEFF/, ''));
-    } catch (err) {
-      invalid.push({ path: relDisplay(projectRoot, candAbs), reason: `JSON 无效：${err.message}` });
-      continue;
-    }
-    if (String(raw?.session_ref ?? '').trim() !== want) continue;
-    const checked = readVerifiedBatchReceipt(projectRoot, featureDir, feature, relDisplay(projectRoot, candAbs), { expectedSessionRef: want });
-    if (checked.ok) matches.push(checked.receipt);
-    else invalid.push({ path: relDisplay(projectRoot, candAbs), reason: checked.error });
-  }
-  return { matches, invalid };
+/** 本单取过的系统批次，按目录名排。只列出来供选，不替人取最新的一份。 */
+export function listBatchReceipts(projectRoot, featureDir) {
+  const dir = path.join(featureDir, 'materials');
+  return (fs.existsSync(dir) ? fs.readdirSync(dir).sort(cmpStr) : []).flatMap((name) => {
+    const file = path.join(dir, name, '.batch-receipt.json'), doc = readJsonOrNull(file);
+    return doc ? [{ path: relDisplay(projectRoot, file), acquired_at: doc.acquired_at ?? null }] : [];
+  });
 }

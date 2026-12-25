@@ -9,7 +9,7 @@ description: 本仓 Framework + Extension 使用情况统计（/story stats）�
 
 ## 步骤
 
-1. **取事实**：`<ext>` 取工程 `framework.config.json > paths.extension_dir`（缺省 `doc/extensions`），在工程根跑 `python <ext>/devops/base/skills/story-stats/scripts/stats.py collect --project-root .`。
+1. **取事实**：在工程根运行 `python "<插件目录>/base/skills/story-stats/scripts/stats.py" collect --project-root .`，插件目录是本页路径中 `base` 的上一级。
    - `ok: true`：`facts` 是这次的事实文件，`report` 是报告要写到的位置，`template` 是报告模板。
    - `ok: false`：把 `error` 原话转告用户（坏记录、旧合同记录、不是 Git 仓、写不进去等），不出报告。
 2. **写报告**。读本次 `facts` 和 `template`，按模板写到 `report`。先看各步骤的 completed 和 timed，再解释 spent_total。只报有据的累计和计时覆盖，按模板区分无记录、未知与明确零秒。按 gaps 和 evidence_gaps 披露缺证。混合提交不可跨需求相加，项目合计只用去重后的 summary。

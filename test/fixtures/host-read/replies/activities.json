@@ -1,0 +1,21 @@
+{
+ "feature": "LOCAL-1",
+ "run_id": null,
+ "request_file": null,
+ "owner_run": null,
+ "status": "DIRECT",
+ "complete": null,
+ "verification_only": false,
+ "created_at": "2026-12-20T02:00:00.000Z",
+ "first_start_ms": null,
+ "first_event_at": null,
+ "actor": {
+  "agent": null,
+  "model": null
+ },
+ "candidate_inputs": [],
+ "child_read_error": null,
+ "activities": [],
+ "parent_intervals": [],
+ "report": null
+}

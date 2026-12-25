@@ -335,30 +335,28 @@ PLACEHOLDER_PREFIX_RE = re.compile(r"^(X{2,}|N{2,}|A{2,}|YYY|ZZZ)$")
 
 
 def activation_names(root: Path) -> dict:
-    """从 2.0 业务知识清单（``devops/knowledge/manifest.yaml``）派生「真实存在的知识标识」集合。
+    """从企业与项目两处知识清单派生「真实存在的知识标识」集合。
 
     这是判「硬编码」与「悬空引用」的基准：**能在清单里查到的就是真实标识**，
     机制层写它就是把知识内容抄了一份；**查不到却长得像的**是死判据，更糟。
 
     自己也从清单派生——写死一份清单来查「有没有写死清单」，那就滑稽了。
     """
-    know_root = root / "devops" / "knowledge"
-    manifest = know_root / "manifest.yaml"
-    if not manifest.is_file() and (root / "devops" / "manifest.yaml").is_file():
-        cand = executor_ext() / "devops" / "knowledge"
-        if (cand / "manifest.yaml").is_file():
-            know_root = cand
-            manifest = cand / "manifest.yaml"
-    if not manifest.is_file():
-        return {"entries": set(), "prefixes": set(), "slugs": set(), "paths": set(), "derived": False}
-    try:
-        data = yaml.safe_load(read_text(manifest)) or {}
-    except yaml.YAMLError:
-        return {"entries": set(), "prefixes": set(), "slugs": set(), "paths": set(), "derived": False}
+    def manifests(ext: Path) -> list[Path]:
+        return [m for d in ("adapters/knowledge", "knowledge") if (m := ext / "devops" / d / "manifest.yaml").is_file()]
+
+    found = manifests(root)
+    if not found and (root / "devops" / "manifest.yaml").is_file():
+        found = manifests(executor_ext())
+    listed = []
+    for manifest in found:
+        try:
+            listed += [(manifest.parent, item) for item in (yaml.safe_load(read_text(manifest)) or {}).get("entries") or []]
+        except yaml.YAMLError:
+            return {"entries": set(), "prefixes": set(), "slugs": set(), "paths": set(), "derived": False}
     import posixpath
-    listed = data.get("entries") or []
     slugs, entries, prefixes, paths = set(), set(), set(), set()
-    for item in listed:
+    for know_root, item in listed:
         if isinstance(item, dict) and item.get("enabled") is False:
             continue
         rel = (item.get("path", "") if isinstance(item, dict) else str(item)).replace("\\", "/").lstrip("./")
@@ -507,11 +505,10 @@ def _with_framework(project_root: Path, *, ensure_config: bool = False):
 def m18_knowledge_boundary_leak(root: Path, ctx: Ctx) -> Outcome:
     """知识文件越出自己的边界。
 
-    四种形态，全部由激活清单与目录结构派生（AGENTS.md §3「知识不含维护信息，定位只写一处」）：
-    ① 项目知识引用在册规约编号（时机与要求归规约）；② 任一知识文件指向机制
-    （manifest / hooks 等目录——维护坐标不进知识）；③ 规约携带源码路径；④ 阶段消费矩阵。
+    机器只判一种：任一知识正文指向插件机制目录 ``<ext>/devops/base/``（AGENTS.md §3「知识不含维护信息」）。
+    阶段路由、事实里抄规约时机这类要读懂内容才能判的，归知识独审。
 
-    判定不在这里重实现：经 ``run_self_check.mjs`` 调消费工程里装好的真实 ``selfCheck``，退出码与
+    判定不在这里重实现：经 ``run_self_check.mjs`` 调消费工程里装好的真实自检，退出码与
     问题清单即结论。夹具是自带 ``framework.config.json``（``extension_dir: "."``）的迷你扩展根，把它当
     工程根传入；真实目标用 ``--project-root`` 给的消费工程（扩展根由它的配置解析）。
     """
@@ -814,7 +811,7 @@ def m06_silent_empty_derivation(root: Path, ctx: Ctx) -> Outcome:
                 j -= 1
             if j >= 0 and parses.search("\n".join(lines[j:i])):
                 return Outcome(False, f"{path.relative_to(root).as_posix()}:{i + 1} 读 JSON/YAML 失败后静默当成没有")
-    derives = re.compile(r"knowledgeFiles|activeKnowledge|parseManifest")
+    derives = re.compile(r"knowledgeFiles|activeKnowledge|parse(?:Knowledge)?Manifest")
     targets = [p for p in iter_files(root, (".mjs",), ())
                if "knowledge" in p.name or "knowledge" in p.parent.name]
     targets = [p for p in targets
@@ -825,7 +822,7 @@ def m06_silent_empty_derivation(root: Path, ctx: Ctx) -> Outcome:
         text = read_text(path)
         if "throw" not in text:
             return Outcome(False, f"{path.name} 无 throw：派生为空时会静默返回")
-        if not re.search(r"派生为空|derivation is empty|激活清单", text):
+        if not re.search(r"派生为空|derivation is empty|不当作空清单", text):
             return Outcome(False, f"{path.name} 缺少派生为空的出声文案")
     return Outcome(True, f"{len(targets)} 个派生模块均在空结果时出声")
 
@@ -1380,7 +1377,7 @@ def _link_framework(tree: Path) -> None:
 
 
 def _install_clean_20_target(tmp: Path, pkg_src: Path) -> Path:
-    """用原生 extension.ts init + install 搭建合法已装 2.0 目标（含知识、对接与使用记录），用于验证 adapt --check 区分力。"""
+    """用原生 extension.ts init + install 搭建装好基础包、建有项目知识与使用记录的目标，用于验证 adapt --check 区分力。"""
     target = tmp / "target-20"
     target.mkdir(parents=True, exist_ok=True)
     _link_framework(target)
@@ -1415,10 +1412,6 @@ def _install_clean_20_target(tmp: Path, pkg_src: Path) -> Path:
         encoding="utf-8",
     )
     (kdir / "manifest.yaml").write_text("entries:\n  - {path: facts/sample.md, enabled: true}\n", encoding="utf-8")
-    ad = ext / "devops" / "adapters" / "scripts"
-    ad.mkdir(parents=True, exist_ok=True)
-    (ad / "story.js").write_text("if (process.argv[2] === 'fetch' && process.argv.includes('--batch-dir')) process.stdout.write('{}');\n", encoding="utf-8")
-    (ad / "token.js").write_text("process.stdout.write('probe-token\\n');\n", encoding="utf-8")
     scan = ext / "devops" / "base" / "skills" / "story-adaptation" / "scripts" / "adapt-scan.mjs"
     p_app = subprocess.run(["node", str(scan), "--apply", "--target", str(target)],
                            cwd=str(target), capture_output=True, text=True, encoding="utf-8", errors="replace", env=env)
@@ -1466,34 +1459,57 @@ def a02_adapt_check_blind(root: Path, ctx: Ctx) -> Outcome:
             out = (proc.stdout + proc.stderr).strip()
             return Outcome(proc.returncode == 0, out[:400] if proc.returncode else "核对通过")
 
-        # 真实目标：同一合法已装 2.0 初态先验干净放行，再验单点漂移（删除业务知识清单）由目标规则拒绝
-        p_clean = subprocess.run(["node", str(scan), "--check", "--target", str(target)],
-                                 cwd=str(target), capture_output=True, text=True, encoding="utf-8", errors="replace", env=env)
-        if p_clean.returncode != 0:
-            return Outcome(False, f"合法已装 2.0 初态 --check 未放行：{(p_clean.stdout + p_clean.stderr).strip()[:300]}")
-        (target / "doc" / "extensions" / "devops" / "knowledge" / "manifest.yaml").unlink()
-        p_drift = subprocess.run(["node", str(scan), "--check", "--target", str(target)],
-                                 cwd=str(target), capture_output=True, text=True, encoding="utf-8", errors="replace", env=env)
-        drift_out = (p_drift.stdout + p_drift.stderr).strip()
-        if p_drift.returncode == 0:
-            return Outcome(False, "删除 devops/knowledge/manifest.yaml 后 --check 仍判通过——核对失效")
-        if "devops/knowledge/manifest.yaml" not in drift_out:
-            return Outcome(False, f"--check 非零但未命中目标规则（期望指出 devops/knowledge/manifest.yaml）：{drift_out[:240]}")
-        return Outcome(True, "已装 2.0 干净目标核对通过，单点漂移被目标规则拒绝：" + drift_out.splitlines()[0][:160])
+        # 真实目标：干净现场放行；清单采用过又没了要报丢失（原件还在，或版本库仍跟踪它）；从未建过只是待续
+        def run(mode: str):
+            p = subprocess.run(["node", str(scan), mode, "--target", str(target)],
+                               cwd=str(target), capture_output=True, text=True, encoding="utf-8", errors="replace", env=env)
+            return p.returncode, (p.stdout if mode == "--status" else p.stdout + p.stderr).strip()
+
+        code, out = run("--check")
+        if code != 0:
+            return Outcome(False, f"装好并建过项目知识的目标 --check 未放行：{out[:300]}")
+        knowledge_dir = target / "doc" / "extensions" / "devops" / "knowledge"
+        manifest = "devops/knowledge/manifest.yaml"
+        (knowledge_dir / "manifest.yaml").unlink()
+        lost = {"原件还在": run("--check")}
+        # 只剩版本库里的登记：先放回清单并入索引，再把整个目录删掉
+        (knowledge_dir / "manifest.yaml").write_text("entries: []\n", encoding="utf-8")
+        _git(target, "add", "-f", f"doc/extensions/{manifest}")
+        shutil.rmtree(knowledge_dir)
+        lost["版本库仍跟踪"] = run("--check")
+        for how, (code, out) in lost.items():
+            if code == 0:
+                return Outcome(False, f"清单丢失（{how}）后 --check 仍判通过——核对失效")
+            if manifest not in out or "还没有项目知识清单" in out:
+                return Outcome(False, f"清单丢失（{how}）没有报成丢失：{out[:240]}")
+        _git(target, "rm", "-q", "--cached", f"doc/extensions/{manifest}")
+        code, out = run("--status")
+        state = json.loads(out) if code == 0 else {}
+        if state.get("knowledge", {}).get("status") != "ABSENT" or state.get("pending_reasons") != ["knowledge:absent"]:
+            return Outcome(False, f"从未建过项目清单应报待续，不算错：{out[:240]}")
+        return Outcome(True, "干净目标核对通过，两种清单丢失都被拒绝，从未建过只报待续")
 
 
 # --------------------------------------------------------------------------- #
 # 批次 3 子批 A：作者面通道
 # --------------------------------------------------------------------------- #
 
+def _bound_knowledge(root: Path) -> dict[Path, dict]:
+    """安装后的清单里每条 `kind: knowledge` 绑定：所指文件 → 绑定。时点名称以清单为准，不在这里写死。"""
+    plugin = root / "devops" if (root / "devops" / "manifest.yaml").is_file() else root
+    manifest = plugin / "manifest.yaml"
+    bindings = (yaml.safe_load(read_text(manifest)) or {}).get("bindings") or {} if manifest.is_file() else {}
+    return {(plugin / b["ref"]).resolve(): {"id": name, **b} for name, b in bindings.items()
+            if isinstance(b, dict) and b.get("kind") == "knowledge" and isinstance(b.get("ref"), str)}
+
+
 @checker
 def a03_author_channel_broken(root: Path, ctx: Ctx) -> Outcome:
     """给阶段作者的要求写在了只有 verifier 读得到的地方。
 
-    本条守能确定检查的作者与独立质询通道：2.0 原生绑定通过 `component-design.before_discovery@1` 与
-    `feature.before_phase_work@1`（`kind: knowledge`）将对应 `author.md` 送达作者上下文；
+    本条守能确定检查的作者与独立质询通道：清单用 `kind: knowledge` 的绑定把 `author.md` 送达作者上下文，
     阶段目录 `hooks/<phase>/*.md` 只能是 `author.md` 或 `reviewer.md`，`hooks/shared/*.md` 仅允许
-    经 `manifest.yaml` 绑定在 `project.entry@1`（`kind: knowledge`）的入口边界页，且至少一个阶段有 `author.md`。
+    清单里不带阶段的 `kind: knowledge` 绑定所指的入口边界页，且至少一个阶段有 `author.md`。
     判定基准派生自 `hooks/` 的阶段目录，不写死阶段名。
     """
     hooks_dir = _mech_root(root) / "hooks"
@@ -1502,17 +1518,7 @@ def a03_author_channel_broken(root: Path, ctx: Ctx) -> Outcome:
     phases = sorted(p.name for p in hooks_dir.iterdir() if p.is_dir() and p.name != "shared")
     if not phases:
         return Outcome(False, "判定基准派生为空（hooks/ 下没有阶段目录），不当作通过")
-    entry_bound: set[Path] = set()
-    for mf_cand in (root / "devops" / "manifest.yaml", root / "manifest.yaml"):
-        if mf_cand.is_file():
-            try:
-                mf_doc = yaml.safe_load(read_text(mf_cand)) or {}
-                for b in (mf_doc.get("bindings") or {}).values():
-                    if isinstance(b, dict) and b.get("at") == "project.entry@1" and b.get("kind") == "knowledge" and isinstance(b.get("ref"), str):
-                        entry_bound.add((mf_cand.parent / b["ref"]).resolve())
-            except yaml.YAMLError:
-                pass
-            break
+    entry_bound = {page for page, binding in _bound_knowledge(root).items() if not binding.get("phase")}
     hits = []
     for md in sorted(hooks_dir.rglob("*.md")):
         rel_parts = md.relative_to(hooks_dir).parts
@@ -1530,81 +1536,28 @@ def a03_author_channel_broken(root: Path, ctx: Ctx) -> Outcome:
 
 @checker
 def a05_author_knowledge_unbound(root: Path, ctx: Ctx) -> Outcome:
-    """作者动笔前的知识要求没挂到 Feature 阶段前。
+    """作者动笔前的方法没挂到对应阶段。
 
-    作者进阶段时能自动拿到的，是 Framework 按 `feature.before_phase_work@1`（`kind: knowledge`）直绑的 `ref`。
-    挂漏一个阶段、错挂 `kind` 或指向不存在的文件，那个阶段的作者就收不到知识约束。每个登记了钩子的 Feature 阶段，
-    `feature.before_phase_work@1` 都要挂着 `kind: knowledge` 且 `ref` 真实存在的文件。
+    随包写了某个阶段的 `author.md`，清单就要有一条 `kind: knowledge` 的绑定把它送到那个阶段的作者。
+    漏挂、挂错阶段、几个阶段的时点不一致或指向不存在的文件，那个阶段的作者就收不到方法。
     """
-    manifest = root / "manifest.yaml"
-    is_pkg = False
-    plugin_root = root
-    if (root / "devops" / "manifest.yaml").is_file():
-        manifest = root / "devops" / "manifest.yaml"
-        plugin_root = root / "devops"
-        is_pkg = True
-    elif not manifest.is_file() and (root / "base" / "package-manifest.yaml").is_file():
-        manifest = root / "base" / "package-manifest.yaml"
-        is_pkg = True
-    if not manifest.is_file():
-        return Outcome(False, f"没有 manifest.yaml：{manifest}")
-    doc = yaml.safe_load(read_text(manifest)) or {}
-    if doc.get("kind") == "plugin" and isinstance(doc.get("bindings"), dict):
-        bindings = [b for b in doc["bindings"].values() if isinstance(b, dict)]
-        phases = list(dict.fromkeys(
-            str(b["phase"]) for b in bindings
-            if str(b.get("at") or "").startswith("harness.") and b.get("phase") and b.get("phase") != "docs"
-        ))
-        phases = sorted(set(phases) | {
-            p.parent.name for p in (plugin_root / "base/hooks").glob("*/author.md")
-            if p.parent.name in ("coding", "ut", "testing")
-        } | {b["phase"] for b in bindings if b.get("at") == "feature.before_phase_work@1" and b.get("phase")})
-        missing_20: list[str] = []
-        for phase in phases:
-            slot = [b for b in bindings if b.get("at") == "feature.before_phase_work@1" and b.get("phase") == phase]
-            ok_know = any(
-                b.get("kind") == "knowledge" and isinstance(b.get("ref"), str)
-                and (plugin_root / Path(*str(b["ref"]).split("/"))).is_file()
-                for b in slot
-            )
-            if not ok_know:
-                refs = [f"{b.get('kind')}:{b.get('ref')}" for b in slot]
-                missing_20.append(f"{phase}（挂的绑定：{refs or '无'}）")
-        if missing_20:
-            return Outcome(False, "这些阶段在 feature.before_phase_work@1 没挂上可用的 kind: knowledge 入口：" + "；".join(missing_20))
-        return Outcome(True, f"{len(phases)} 个阶段都在 feature.before_phase_work@1 挂着有效的 kind: knowledge 入口")
-    provides = doc.get("provides") or {}
-    declared_skills = set(provides.get("skills") or [])
-    declared_knowledge = {
-        (k.get("path") if isinstance(k, dict) else str(k))
-        for k in (provides.get("knowledge") or [])
-    }
-    ke = provides.get("knowledge_entry")
-    if isinstance(ke, dict) and ke.get("path"):
-        declared_knowledge.add(str(ke["path"]))
-    phases = [ph for ph in (provides.get("hooks") or {}).keys() if ph != "docs"]
-    if not phases:
-        return Outcome(True, "没有登记钩子的 Feature 阶段（该形态未启用）")
-    missing: list[str] = []
-    mech = _mech_root(root)
-    for phase in phases:
-        slot = ((doc.get("phase_bindings") or {}).get(phase) or {}).get("before_phase_work") or []
-        ok_skill = any(
-            isinstance(b, dict) and b.get("kind") == "skill" and b.get("ref") in declared_skills
-            and (mech / "skills" / str(b.get("ref")) / "SKILL.md").is_file()
-            for b in slot
-        )
-        ok_know = any(
-            isinstance(b, dict) and b.get("kind") == "knowledge" and str(b.get("ref")) in declared_knowledge
-            and ((root / str(b.get("ref"))).is_file() or (is_pkg and (mech / str(b.get("ref")).removeprefix("base/")).is_file()))
-            for b in slot
-        )
-        if not (ok_skill or ok_know):
-            refs = [f"{b.get('kind')}:{b.get('ref')}" for b in slot if isinstance(b, dict)]
-            missing.append(f"{phase}（挂的绑定：{refs or '无'}）")
-    if missing:
-        return Outcome(False, "这些阶段动笔前没挂上可用的知识 Skill：" + "；".join(missing))
-    return Outcome(True, f"{len(phases)} 个阶段动笔前都挂着已声明的知识 Skill")
+    bound = _bound_knowledge(root)
+    pages = sorted((_mech_root(root) / "hooks").glob("*/author.md"))
+    if not pages:
+        return Outcome(False, "判定基准派生为空（hooks/ 下没有任何阶段的 author.md），不当作通过")
+    problems = [f"{b['id']} 所指的文件不存在：{b['ref']}" for page, b in bound.items() if not page.is_file()]
+    for page in pages:
+        phase, b = page.parent.name, bound.get(page.resolve())
+        if b is None:
+            problems.append(f"{phase} 有 author.md，清单没有 kind: knowledge 的绑定送达它")
+        elif b.get("phase", phase) != phase:
+            problems.append(f"{phase} 的方法挂到了 {b['phase']} 阶段（{b['id']}）")
+    ats = {b.get("at") for b in bound.values() if b.get("phase")}
+    if len(ats) > 1:
+        problems.append(f"各阶段的方法挂在不同时点：{'、'.join(sorted(map(str, ats)))}")
+    if problems:
+        return Outcome(False, "；".join(problems))
+    return Outcome(True, f"{len(pages)} 个阶段的作者都有方法入口")
 
 
 # --------------------------------------------------------------------------- #
@@ -1637,8 +1590,9 @@ def r02_knowledge_row_missing(root: Path, ctx: Ctx) -> Outcome:
     with _with_framework(root, ensure_config=True) as staged_root:
         run = subprocess.run(["node", str(script)], cwd=staged_root, capture_output=True, text=True, encoding="utf8")
         listing = json.loads(run.stdout)
-        if listing["issues"]:
-            return Outcome(False, str(listing["issues"]), infra=True)
+        issues = [i for s in listing["sources"] for i in s["issues"]]
+        if issues:
+            return Outcome(False, str(issues), infra=True)
         expected = {row[0] for item in listing["enabled"] if item["kind"] == "constraints"
                     for _, row in md_table_rows(read_text(staged_root / item["path"]), ["编号", "约束"]) if row}
     seen = {r.get("unit") for r in json.loads(read_text(sample))["knowledge_judgements"]}
@@ -1673,11 +1627,10 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 const [core, hooks, root, feature, op, a, b] = process.argv.slice(1);
 const mod = async (base, rel) => import(pathToFileURL(path.join(base, rel)).href);
-const {storySections, parseChapter} = await mod(core, 'story-doc.mjs');
+const {storySections, parseDocument} = await mod(core, 'story-doc.mjs');
 const {imageLinks} = fs.existsSync(path.join(hooks, 'markdown-links.mjs'))
   ? await mod(hooks, 'markdown-links.mjs')
   : await mod(core, 'story-check.mjs');
-const {imagesIn} = await mod(core, 'figures.mjs');
 const ar = path.join(root,'doc/features',feature,'AR');
 const contract = JSON.parse(fs.readFileSync(path.join(core,'../../contracts/story-chapters.json'),'utf8'));
 const out = [];
@@ -1686,14 +1639,17 @@ const links = text => text.split(/\\r?\\n/).flatMap(line=>imageLinks(line).image
 if (op === 'appendix') {
   const def = contract.chapters.at(-1);
   const appendix = sections.find(sec=>sec.title===def.title);
-  const view = parseChapter(appendix.text);
+  const view = parseDocument(appendix.text);
   const allowed = (def.starter?.sections ?? []).map(s => s.title);
-  for(const sub of view.sections) if(!allowed.includes(sub.name)) out.push(sub.name+' 不是合同约定的节');
+  for(const sub of view.headings.filter(h=>h.level===3)) if(!allowed.includes(sub.name)) out.push(sub.name+' 不是合同约定的节');
   if(view.fences.some(f=>f.lang!=='mermaid')) out.push('附录有非图示围栏块');
   if(links(appendix.text).length) out.push('附录含 '+links(appendix.text).length+' 张图（正文未承接）');
 } else {
-  const {images,gap} = imagesIn(JSON.parse(fs.readFileSync(path.join(ar,'story-src/materials.json'),'utf8')));
-  if(gap) throw new Error(gap);
+  const manifest = JSON.parse(fs.readFileSync(path.join(ar,'story-src/materials.json'),'utf8'));
+  if(manifest.schema!==1) throw new Error('材料清单不是 schema 1');
+  const bySha = new Map();
+  for(const asset of manifest.items.filter(it=>it.kind!=='answer').flatMap(it=>it.assets ?? [])) bySha.set(asset.sha256,[...(bySha.get(asset.sha256) ?? []),asset.path]);
+  const images = [...bySha].map(([sha256,paths])=>({sha256,paths}));
   const seen = new Map();
   for(const img of sections.flatMap(sec=>links(sec.text))) {
     const rel = path.relative(path.dirname(ar),path.resolve(ar,img.path)).split(path.sep).join('/');

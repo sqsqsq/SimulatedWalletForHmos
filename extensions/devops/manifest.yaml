@@ -1,8 +1,8 @@
 schema_version: "2.0"
 kind: plugin
 name: devops
-version: "2.0.10-rc.8"
-description: Story 独立操作、三类知识路由与 Maison 3.1 原生设计生命周期扩展插件
+version: "3.0.0-rc.1"
+description: Story 独立操作、两处知识查询与随本单交付 Story 的扩展插件
 provides:
   skills:
     story: base/skills/story/SKILL.md
@@ -11,21 +11,23 @@ bindings:
     at: project.entry@1
     kind: knowledge
     ref: base/hooks/shared/story-update-entry.md
-    summary: "开发或更新一张需求单，先查原运行。首次绑定前按已装 Story 的材料确认段取件盘点，已有本轮答复直接用。完整开发继续原请求，只有单独取件才到此结束。"
+    summary: "用户给出一张需求单或要改已有稿时，先认清要的终点：只要资料、完整开发、改现稿还是上传。按单开发先指给需求来源取件并确认本轮材料，再判断规模和方案。"
     enabled_by_default: true
     required: true
   project-knowledge-entry:
     at: project.entry@1
     kind: knowledge
     ref: base/skills/story/reference/knowledge/protocol.md
-    summary: "在决定或直改前打开本行指引，按适用范围直接以 UTF-8 读启用原文与末尾例外（只读角色用获准文件读取工具）；取 `/devops/base/` 前目录代入 `<ext>/devops/knowledge/manifest.yaml`"
+    summary: "作会改变行为的选择前，打开本页，从企业与本工程两处清单按适用条件找原件，读到例外为止。只能读文件的角色也能直接打开。"
+    indexes:
+      - {path: knowledge/manifest.yaml, optional: true}
     enabled_by_default: true
     required: true
   usage-entry:
     at: project.entry@1
     kind: knowledge
     ref: base/hooks/shared/usage-entry.md
-    summary: "正式交付或相关提交前由主会话按已装 Story Skill 的使用记录段结算。"
+    summary: "把结果交给用户或提交代码之前，由主会话结算这次完成的工作。"
     enabled_by_default: true
   blueprint-fetch-source:
     at: component-design.before_source_binding@1
@@ -40,13 +42,9 @@ bindings:
     summary: 按启用原件和实际调用决定设计与验收
     enabled_by_default: true
     required: true
-  story-policy:
-    at: story.publication_requirement@1
-    kind: action
-    ref: base/hooks/blueprint/story-policy.mjs
-    enabled_by_default: false
   story-write-knowledge:
-    at: component-design.after_design_completion@1
+    at: request.delivery@1
+    purpose: author
     kind: knowledge
     ref: base/skills/story/phases/story-write.md
     summary: 按本单已核依据交正文及实际需要的获准资源，保留人工改动与待核部分
@@ -58,15 +56,25 @@ bindings:
       - {path: AR/figures/publish, match: directory, delivery: archive, purpose: 归档正文用图, editor_source_required: true}
       - {path: AR/figures/original, match: directory, delivery: local, purpose: 本地只读图副本}
       - {path: AR/attachments, match: directory, delivery: archive, purpose: 获准随稿提交的原件副本}
+    describe: base/hooks/blueprint/story-describe.mjs
+    description_inputs:
+      - base/skills/story/scripts/core/story-check.mjs
+      - base/skills/story/scripts/core/figures.mjs
+      - base/skills/story/scripts/core/story-doc.mjs
+      - base/hooks/shared/paths.mjs
+      - base/hooks/shared/yaml.mjs
+      - base/hooks/shared/markdown-links.mjs
     enabled_by_default: true
     required: true
   story-local-tool:
-    at: story.local_tool@1
+    at: request.delivery@1
+    purpose: tool
     kind: action
     ref: base/hooks/blueprint/story-tool.mjs
     enabled_by_default: true
   story-validation:
-    at: story.validate@1
+    at: request.delivery@1
+    purpose: check
     kind: action
     ref: base/hooks/blueprint/story-validate.mjs
     enabled_by_default: false
@@ -80,14 +88,10 @@ bindings:
       - base/hooks/shared/markdown-links.mjs
       - base/hooks/shared/yaml.mjs
   story-review:
-    at: story.review@1
+    at: request.delivery@1
+    purpose: review
     kind: knowledge
     ref: base/skills/story/phases/story-review.md
-    enabled_by_default: true
-  story-archive-action:
-    at: component-design.after_design_completion@1
-    kind: action
-    ref: base/hooks/blueprint/archive-story.mjs
     enabled_by_default: true
   coding-author-knowledge:
     at: feature.before_phase_work@1

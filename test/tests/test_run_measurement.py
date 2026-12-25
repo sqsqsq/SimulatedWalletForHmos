@@ -20,9 +20,11 @@ import unittest
 import yaml
 from pathlib import Path
 from urllib.parse import unquote
-from ext_workspace import DEV_EXT
+from ext_workspace import DEV_EXT, host_data, host_reply
 
 REPO = Path(__file__).resolve().parents[2]
+#: 中文系统的控制台默认不按 UTF-8 输出，读回来是乱码；只改输出编码，不改命令本身
+UTF8_OUT = "[Console]::OutputEncoding = [Text.Encoding]::UTF8; "
 SCRIPTS = REPO / "test" / "scripts"
 STORY_SCRIPTS = DEV_EXT / "base" / "skills" / "story" / "scripts" / "core"
 STORY_CLI = STORY_SCRIPTS / "story-cli.mjs"
@@ -448,7 +450,7 @@ class S13NativeBlockerAndWaitOverlapAttribution(unittest.TestCase):
 
             def real(command: str, *, env: dict | None = None) -> str:
                 """真实执行这条命令，返回宿主会交给模型的那份输出（非零退出按宿主原样追加标记）。"""
-                proc = subprocess.run([shell, "-NoProfile", "-Command", command], cwd=ws, capture_output=True,
+                proc = subprocess.run([shell, "-NoProfile", "-Command", UTF8_OUT + command], cwd=ws, capture_output=True,
                                       text=True, encoding="utf-8", errors="replace", timeout=120, env=env)
                 out = (proc.stdout or "") + (proc.stderr or "")
                 return out if proc.returncode == 0 else f"{out}\n[exit code: {proc.returncode}]"
@@ -490,8 +492,9 @@ class S13NativeBlockerAndWaitOverlapAttribution(unittest.TestCase):
             self.assertIn("session-a", out["store"])
             self.assertIn("notes.md", out["ss_input"])
             self.assertIn("external-secret-line", "".join(out["ss_path"].split()), "真实读出的旁案内容（控制台按宽度折行）")
-            self.assertIn("Cannot find path", out["ss_missing"])
-            self.assertIn("ambiguous", out["ss_ambiguous"])
+            # 报错正文随系统语言变，错误编号不变
+            self.assertIn("PathNotFound", "".join(out["ss_missing"].split()))
+            self.assertIn("AmbiguousParameter", "".join(out["ss_ambiguous"].split()))
             for name in ("ss_pos", "ss_named_pos", "ss_pos_named"):
                 self.assertIn("external-secret-line", "".join(out[name].split()), f"{name} 的真实输出没有旁案内容")
             self.assertEqual(out["ss_input"].strip(), out["ss_inp"].strip(), "-Inp 与 -InputObject 的真实输出不一致")
@@ -669,7 +672,7 @@ class S11ReadImageAndSubagentIsolation(unittest.TestCase):
         from ext_workspace import DEV_EXT_ROOT  # noqa: PLC0415
         shutil.copytree(DEV_EXT_ROOT, self.ws / "doc/extensions")
         def real(command: str, cwd: Path) -> str:
-            proc = subprocess.run([shell, "-NoProfile", "-Command", command], cwd=cwd, capture_output=True,
+            proc = subprocess.run([shell, "-NoProfile", "-Command", UTF8_OUT + command], cwd=cwd, capture_output=True,
                                   text=True, encoding="utf-8", errors="replace", timeout=120)
             out = (proc.stdout or "") + (proc.stderr or "")
             return out if proc.returncode == 0 else f"{out}\n[exit code: {proc.returncode}]"
@@ -834,7 +837,7 @@ class S11ReadImageAndSubagentIsolation(unittest.TestCase):
         self.assertEqual(own_png.read_bytes(), copy_png.read_bytes())
 
         def real(command: str) -> str:
-            proc = subprocess.run([shell, "-NoProfile", "-Command", command], cwd=self.ws, capture_output=True,
+            proc = subprocess.run([shell, "-NoProfile", "-Command", UTF8_OUT + command], cwd=self.ws, capture_output=True,
                                   text=True, encoding="utf-8", errors="replace", timeout=120)
             return (proc.stdout or "") + (proc.stderr or "")
 
@@ -1276,6 +1279,15 @@ class S07DelegationAndObservationTests(unittest.TestCase):
 class S01MeasurementAndAttributionTests(unittest.TestCase):
     """2.0.9 S01 计量与隔离回归：_startup_gap 时区/同源历史判定、子会话变量枚举实证、委派与回执分层及历史 recorded_report 不倒签。"""
 
+    def test_only_whole_old_versions_count_as_historical(self) -> None:
+        """旧运行按整段版本号认：`2.0.10` 不是 `2.0.1` 的一种。"""
+        with tempfile.TemporaryDirectory() as td:
+            seen = {}
+            for version in ("1.9.8", "2.0.1", "2.0.2-rc.3", "2.0.10-rc.8", "2.0.10.1-rc.8", "2.0.20", "3.0.0-rc.1"):
+                (Path(td) / "state.json").write_text(json.dumps({"extension_version": version}), encoding="utf-8")
+                seen[version] = measure_run._is_historical_recorded_report_run(Path(td), [], "")
+        self.assertEqual({"1.9.8", "2.0.1", "2.0.2-rc.3"}, {v for v, old in seen.items() if old}, seen)
+
     def test_startup_gap_aware_cross_day_and_legacy_naive_provenance(self) -> None:
         with tempfile.TemporaryDirectory(prefix="s01-gap-") as td:
             root = Path(td)
@@ -1354,7 +1366,7 @@ class S01MeasurementAndAttributionTests(unittest.TestCase):
 
             def real(command: str, *, extra_env: dict[str, str] | None = None) -> str:
                 env = {**os.environ, **(extra_env or {})}
-                proc = subprocess.run([shell, "-NoProfile", "-Command", command], cwd=ws, capture_output=True,
+                proc = subprocess.run([shell, "-NoProfile", "-Command", UTF8_OUT + command], cwd=ws, capture_output=True,
                                       text=True, encoding="utf-8", errors="replace", timeout=120, env=env)
                 return (proc.stdout or "") + (proc.stderr or "")
 
@@ -1429,271 +1441,98 @@ class S01MeasurementAndAttributionTests(unittest.TestCase):
                              [(f["call_id"], f["access"]) for f in iso["mentions_only"]], iso)
 
     def test_s08_native_invocations_dedup_waiting_not_passed_and_no_unknown_as_zero(self) -> None:
-        """S08 / R08 / 会审 D：删除代签推导与猜目录/猜角色/后写覆盖，仅消费权威原生接收与明确调用关联，局部缺投递身份不污染他行。"""
+        """调用次数看事件流，是否采信只看冻结的宿主回件；缺一处证据只影响那一处，不猜目录、不猜角色、不把未知填成 0。"""
+        author, verifier = "design-publication-author", "design-publication-verifier"
+        request = "doc/features/AR90006/blueprint/requests/req-1/request.json"
+
+        def activities(req: str, *calls: tuple[str, str], run_id: str = "") -> dict:
+            return {"query": {"kind": "activities", "request_file": req}, "reply": host_reply(
+                "activities", request_file=req, run_id=run_id or None, activities=[host_data("activity", role=role, invoke_id=call, run_id=run_id or None) for role, call in calls])}
+
+        def delivery(req: str, required: bool) -> dict:
+            return {"query": {"kind": "delivery", "request_file": req}, "reply": host_reply("delivery", request_file=req, publication={"required": required})}
+
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
-            req_canon = "doc/features/AR90006/blueprint/requests/req-1/request.json"
-            doc_sha = "a" * 64
-            rep_a1 = "b" * 64
-            rep_a1_dup = "c" * 64
-            rep_v1 = "d" * 64
-            rep_v2 = "e" * 64
 
-            # 1) 同一调用三源（start + end + publication.json）经 request.json 归一到同一 canonical_request -> 0 重复；
-            #    完全相同日志重复出现 -> 0 重复；可区分第二次交回 -> 1 重复；
-            #    权威原生接收投影标明 complete=False -> accepted_final=0；派发未启动 -> started=False。
-            run1 = base / "run-1"
-            pub_dir = run1 / "native-requests" / "preserved-req-1"
-            pub_dir.mkdir(parents=True)
-            (pub_dir / "request.json").write_text(json.dumps({
-                "request_file": req_canon,
-                "feature": "AR90006",
-            }, ensure_ascii=False), encoding="utf-8")
-            (pub_dir / "publication.json").write_text(json.dumps({
-                "decision": {
-                    "input_sha256": "1" * 64,
-                    "mode": "local",
-                    "review_required": True,
-                    "rule": {"plugin": "devops", "binding": "story-policy", "required": True, "review_required": True},
-                },
-                "draft": {
-                    "basis": "2" * 64,
-                    "document": {"path": "doc/features/AR90006/AR/story.md", "sha256": doc_sha},
-                    "resources": [], "editor_sources": [], "view_paths": [],
-                    "author_invocation": "inv-a1",
-                },
-                "author": {"invoke_id": "inv-a1", "provider_session_id": "sess-author", "report_sha256": rep_a1},
-                "review": {
-                    "invoke_id": "inv-v1",
-                    "provider_session_id": "sess-verifier",
-                    "report_sha256": rep_v1,
-                    "scope_sha256": "3" * 64,
-                    "verdict": {
-                        "status": "waiting",
-                        "findings": [{"kind": "missing_evidence", "problem": "缺显示证据", "evidence": ["AR/story.md"], "close_condition": "补齐显示证据"}],
-                    },
-                },
-            }, ensure_ascii=False), encoding="utf-8")
-            # 保全权威原生接收投影：本轮未完成（complete=False）
-            (run1 / "state.json").write_text(json.dumps({
-                "closure": {
-                    "publish_state": {
-                        "request_file": req_canon,
-                        "authoritative_completion": True,
-                        "required": True,
-                        "complete": False,
-                        "accepted_invocations": [],
-                    },
-                },
-            }, ensure_ascii=False), encoding="utf-8")
-            dr_dir = pub_dir / "phases" / "design-publication-author" / "inv-a2"
-            dr_dir.mkdir(parents=True)
-            (dr_dir / "design-result.json").write_text(json.dumps({
-                "outcome": {
-                    "invokeId": "inv-a2",
-                    "ok": True,
-                    "exitCode": 0,
-                    "output": "{\"status\":\"ready\"}",
-                    "providerSessionId": "sess-author",
-                },
-            }, ensure_ascii=False), encoding="utf-8")
+            def count(name: str, replies: list | str | None = None, events: list[dict] | None = None) -> dict | None:
+                run = base / name
+                run.mkdir(exist_ok=True)
+                if replies is not None:
+                    (run / "host-replies.json").write_text(replies if isinstance(replies, str) else json.dumps(replies, ensure_ascii=False), encoding="utf-8")
+                return measure_run.native_delegations({"present": False, "read": [], "problems": []}, run_dir=run, events=events)["delegations"].get("native_invocations")
 
-            ev_a1_end = {
-                "type": "agent_invoke_end", "request_file": req_canon,
-                "role": "design-publication-author", "invoke_id": "inv-a1",
-                "status": "passed", "exit_code": 0, "provider_session_id": "sess-author",
-                "handoff_report": {"sha256": rep_a1}, "timestamp": "2026-12-22T01:00:05Z",
-            }
-            events1 = [
-                {"type": "agent_invoke_start", "request_file": req_canon, "role": "design-publication-author", "invoke_id": "inv-a1", "provider_session_id": "sess-author"},
-                ev_a1_end,
-                dict(ev_a1_end),  # 完全相同的日志重放，必须去重不计 duplicate_deliveries
-                {"type": "agent_invoke_start", "request_file": req_canon, "role": "design-publication-verifier", "invoke_id": "inv-v1", "provider_session_id": "sess-verifier"},
-                {"type": "agent_invoke_end", "request_file": req_canon, "role": "design-publication-verifier", "invoke_id": "inv-v1", "status": "passed", "exit_code": 0, "provider_session_id": "sess-verifier", "report_sha256": rep_v1, "timestamp": "2026-12-22T01:01:00Z"},
-                {"type": "agent_invoke_end", "request_file": req_canon, "role": "design-publication-verifier", "invoke_id": "inv-v1", "status": "passed", "exit_code": 0, "provider_session_id": "sess-verifier", "report_sha256": rep_a1_dup, "timestamp": "2026-12-22T01:01:10Z"},
-                {"type": "phase_execute_request", "request_file": req_canon, "role": "design-publication-author", "invoke_id": "inv-a3"},
+            def event(kind: str, role: str | None, call: str, session: str | None = None, **over) -> dict:
+                row = {"type": kind, "request_file": request, "role": role, "invoke_id": call, "provider_session_id": session, **over}
+                return {k: v for k, v in row.items() if v is not None}
+
+            def ended(role: str, call: str, session: str | None = None, **over) -> dict:
+                return event("agent_invoke_end", role, call, session, status="passed", exit_code=0, **over)
+
+            # 1) 开始与结束并成一次调用；同一行日志重放不算重复交回；另一份报告算第二次交回；只派发没启动不算启动
+            first = ended(author, "inv-a1", "sess-author", handoff_report={"sha256": "b" * 64}, timestamp="2026-12-22T01:00:05Z")
+            stream = [
+                event("agent_invoke_start", author, "inv-a1", "sess-author"), first, dict(first),
+                event("agent_invoke_start", verifier, "inv-v1", "sess-verifier"),
+                ended(verifier, "inv-v1", "sess-verifier", report_sha256="d" * 64, timestamp="2026-12-22T01:01:00Z"),
+                ended(verifier, "inv-v1", "sess-verifier", report_sha256="c" * 64, timestamp="2026-12-22T01:01:10Z"),
+                event("phase_execute_request", author, "inv-a3"),
             ]
-            d1 = measure_run.native_delegations({"present": False, "read": [], "problems": []}, run_dir=run1, events=events1)["delegations"]
-            n1 = d1["native_invocations"]
-            self.assertEqual("known", n1["status"], n1)
-            self.assertEqual(4, n1["dispatched"], f"inv-a1/a2/a3 + inv-v1 共 4 个调用：{n1}")
-            self.assertEqual(3, n1["started"], f"inv-a3 仅派发未启动不得补 started：{n1}")
-            self.assertEqual(2, n1["unique_sessions"], f"sess-author 与 sess-verifier 共 2 个独立会话：{n1}")
-            self.assertEqual(1, n1["duplicate_deliveries"], f"三源合并与重复日志为 0，仅 inv-v1 的第二次不同交回计 1：{n1}")
-            self.assertEqual(0, n1["accepted_final"], f"权威投影 complete=False 不得代签 accepted_final：{n1}")
-            self.assertEqual(3, n1["final_replies"], f"inv-a1/inv-a2/inv-v1 有有效终答，inv-a3 无终答：{n1}")
-            by_inv = {item["invoke_id"]: item for item in n1["items"]}
-            self.assertEqual(0, by_inv["inv-a1"]["duplicate_deliveries"])
-            self.assertEqual(1, by_inv["inv-v1"]["duplicate_deliveries"])
-            self.assertFalse(by_inv["inv-a3"]["started"])
+            seen = count("run-1", [delivery(request, True), activities(request)], stream)
+            self.assertEqual(("known", 3, 2, 2, 2, 1, 0), tuple(seen[k] for k in (
+                "status", "dispatched", "started", "final_replies", "unique_sessions", "duplicate_deliveries", "accepted_final")), seen)
+            by_call = {row["invoke_id"]: row for row in seen["items"]}
+            self.assertEqual([0, 1], [by_call[c]["duplicate_deliveries"] for c in ("inv-a1", "inv-v1")])
+            self.assertFalse(by_call["inv-a3"]["started"])
 
-            # 1b) 会审 D 三组反例：仅有裸 ready（缺权威接收证明）、review.incomplete、validation.result.validation.status=findings
-            #     均严禁凭 publication.json 自行推演为 known + accepted_final=2！
-            for neg_name, pub_override in (
-                ("missing_reception_bare_ready", {
-                    "review": {"invoke_id": "inv-v2", "provider_session_id": "sess-v2", "report_sha256": rep_v2, "scope_sha256": "3" * 64,
-                               "verdict": {"status": "ready", "findings": []}},
-                }),
-                ("review_incomplete", {
-                    "review": {"invoke_id": "inv-v2", "provider_session_id": "sess-v2", "report_sha256": rep_v2, "scope_sha256": "3" * 64,
-                               "incomplete": True, "verdict": {"status": "ready", "findings": []}},
-                }),
-                ("validation_nested_findings", {
-                    "validation": {"adopted": True, "result": {"validation": {"status": "findings", "findings": [{"kind": "counterexample", "problem": "编号缺失"}]}}},
-                    "review": {"invoke_id": "inv-v2", "provider_session_id": "sess-v2", "report_sha256": rep_v2, "scope_sha256": "3" * 64,
-                               "verdict": {"status": "ready", "findings": []}},
-                }),
-            ):
-                run_neg = base / f"run-neg-{neg_name}"
-                pneg = run_neg / "native-requests" / "r1"
-                pneg.mkdir(parents=True)
-                (pneg / "request.json").write_text(json.dumps({"request_file": req_canon}), encoding="utf-8")
-                pub_body = {
-                    "decision": {"input_sha256": "1" * 64, "mode": "local", "review_required": True},
-                    "draft": {"basis": "2" * 64, "document": {"path": "doc/features/AR90006/AR/story.md", "sha256": doc_sha},
-                              "resources": [], "editor_sources": [], "view_paths": [], "author_invocation": "inv-a1"},
-                    "author": {"invoke_id": "inv-a1", "provider_session_id": "sess-author", "report_sha256": rep_a1},
-                    **pub_override,
-                }
-                (pneg / "publication.json").write_text(json.dumps(pub_body, ensure_ascii=False), encoding="utf-8")
-                n_neg = measure_run.native_delegations({"present": False, "read": [], "problems": []}, run_dir=run_neg)["delegations"]["native_invocations"]
-                self.assertEqual("partial", n_neg["status"], f"{neg_name} 无权威接收投影不得判 known：{n_neg}")
-                self.assertIsNone(n_neg["accepted_final"], f"{neg_name} 不得从 ready 推演 accepted_final=2：{n_neg}")
-                self.assertIn(req_canon, n_neg["unverified_requests"], n_neg)
+            # 2) 工程里的私有状态写着已就绪、已签收也不算采信：没有宿主回件就是未证
+            private = base / "run-private" / "native-requests" / "r1"
+            private.mkdir(parents=True)
+            (private / "request.json").write_text(json.dumps({"request_file": request}), encoding="utf-8")
+            (private / "publication.json").write_text(json.dumps({
+                "decision": {"mode": "none", "rule": {"required": False}}, "author": {"invoke_id": "inv-a1", "provider_session_id": "sess-author"},
+                "review": {"invoke_id": "inv-v1", "verdict": {"status": "ready", "findings": []}}}), encoding="utf-8")
+            (base / "run-private" / "state.json").write_text(json.dumps({"closure": {"publish_state": {
+                "request_file": request, "authoritative_completion": True, "complete": True,
+                "accepted_invocations": [{"role": author, "invoke_id": "inv-a1"}]}}}), encoding="utf-8")
+            unproven = count("run-private", events=stream)
+            self.assertEqual("partial", unproven["status"], unproven)
+            self.assertIsNone(unproven["accepted_final"], unproven)
+            self.assertIn(request, unproven["unverified_requests"])
 
-            # 1c) 权威原生接收投影标明 complete=True 且明确指明 accepted_invocations=[inv-a1, inv-v2]：
-            #     只签收 inv-a1 与 inv-v2，绝不倒推前序 waiting inv-v1 或非当前 draft 作者 inv-a2
-            (pub_dir / "publication.json").write_text(json.dumps({
-                "decision": {"input_sha256": "1" * 64, "mode": "local", "review_required": True},
-                "draft": {
-                    "basis": "2" * 64,
-                    "document": {"path": "doc/features/AR90006/AR/story.md", "sha256": doc_sha},
-                    "resources": [], "editor_sources": [], "view_paths": [],
-                    "author_invocation": "inv-a1",
-                },
-                "author": {"invoke_id": "inv-a1", "provider_session_id": "sess-author", "report_sha256": rep_a1},
-                "review": {
-                    "invoke_id": "inv-v2",
-                    "provider_session_id": "sess-verifier-2",
-                    "report_sha256": rep_v2,
-                    "scope_sha256": "3" * 64,
-                    "verdict": {"status": "ready", "findings": []},
-                },
-            }, ensure_ascii=False), encoding="utf-8")
-            (run1 / "state.json").write_text(json.dumps({
-                "closure": {
-                    "publish_state": {
-                        "request_file": req_canon,
-                        "authoritative_completion": True,
-                        "required": True,
-                        "complete": True,
-                        "accepted_invocations": [
-                            {"role": "design-publication-author", "invoke_id": "inv-a1"},
-                            {"role": "design-publication-verifier", "invoke_id": "inv-v2"},
-                        ],
-                    },
-                },
-            }, ensure_ascii=False), encoding="utf-8")
-            d1b = measure_run.native_delegations({"present": False, "read": [], "problems": []}, run_dir=run1, events=events1)["delegations"]
-            n1b = d1b["native_invocations"]
-            self.assertEqual("known", n1b["status"], n1b)
-            self.assertEqual(2, n1b["accepted_final"], n1b)
-            by_inv_b = {item["invoke_id"]: item for item in n1b["items"]}
-            self.assertTrue(by_inv_b["inv-a1"]["accepted_final"], n1b)
-            self.assertTrue(by_inv_b["inv-v2"]["accepted_final"], n1b)
-            self.assertFalse(by_inv_b["inv-v1"]["accepted_final"], "末次权威签收不得倒推前序 inv-v1 已签收")
-            self.assertFalse(by_inv_b["inv-a2"]["accepted_final"], "非当前 draft 作者 inv-a2 不得被倒推签收")
+            # 3) 只签回件列出的调用：不倒推前一次审查；事件流没留下的那次照样列出
+            signed = count("run-1", [delivery(request, True), activities(request, ("publication_author", "inv-a1"), ("publication_review", "inv-v2"))], stream)
+            self.assertEqual(("known", 2), (signed["status"], signed["accepted_final"]), signed)
+            self.assertEqual({"inv-a1": True, "inv-v1": False, "inv-a3": False, "inv-v2": True}, {row["invoke_id"]: row["accepted_final"] for row in signed["items"]})
 
-            # 2) 纯免稿 (mode=none / required=false，带真实 request.json) -> not_applicable；无 request.json 的孤立 publication.json 不按目录名猜测
-            run2 = base / "run-2"
-            p2 = run2 / "native-requests" / "req-none"
-            p2.mkdir(parents=True)
-            (p2 / "request.json").write_text(json.dumps({"request_file": "doc/features/AR90008/requests/r-none/request.json"}), encoding="utf-8")
-            (p2 / "publication.json").write_text(json.dumps({"decision": {"mode": "none", "rule": {"required": False}}}), encoding="utf-8")
-            d2 = measure_run.native_delegations({"present": False, "read": [], "problems": []}, run_dir=run2)["delegations"]
-            self.assertEqual("not_applicable", d2["native_invocations"]["status"], d2["native_invocations"])
+            # 4) 宿主说不需要稿件才是不适用；它只影响自己，同一次运行里另一张没答出的请求仍报缺证
+            exempt, other = "doc/features/AR90007/requests/r1/request.json", "doc/features/AR90007/requests/r2/request.json"
+            self.assertEqual("not_applicable", count("run-exempt", [delivery(exempt, False)])["status"])
+            silent = {"query": {"kind": "delivery", "request_file": other}, "reply": {"status": "invalid", "reason": "request_unreadable"}}
+            mixed = count("run-mixed", [delivery(exempt, False), silent])
+            self.assertEqual(("partial", 1), (mixed["status"], mixed["not_applicable_requests"]), mixed)
+            self.assertIn(other, mixed["unverified_requests"])
 
-            run_orphan_dir = base / "run-orphan-dir"
-            pod = run_orphan_dir / "native-requests" / "guessed-folder"
-            pod.mkdir(parents=True)
-            (pod / "publication.json").write_text(json.dumps({"decision": {"mode": "none", "rule": {"required": False}}}), encoding="utf-8")
-            d_od = measure_run.native_delegations({"present": False, "read": [], "problems": []}, run_dir=run_orphan_dir)["delegations"]
-            self.assertEqual("unknown", d_od["native_invocations"]["status"], "缺 request.json 与 request_file 不得按目录名猜测归属")
+            # 5) 缺角色、认不出归属的事件列为缺证，不补造；带运行号且回件说得出归属的照常归位
+            gaps = count("run-gaps", [activities(request, ("publication_author", "inv-good"), run_id="r-1")], [
+                {"type": "agent_invoke_start", "run_id": "r-1", "role": author, "invoke_id": "inv-good", "provider_session_id": "s-good"},
+                event("agent_invoke_start", None, "inv-norole"),
+                {"type": "agent_invoke_start", "feature": "AR90006", "role": author, "invoke_id": "inv-orphan"},
+            ])
+            self.assertEqual(("partial", 1, 1), (gaps["status"], gaps["dispatched"], gaps["accepted_final"]), gaps)
+            self.assertEqual({author}, set(gaps["by_role"]))
+            self.assertLessEqual({f"missing_role:{request}:inv-norole", "unattributed_event:inv-orphan"}, set(gaps["unverified_requests"]))
 
-            # 3) 混合多请求：一个明确免稿 + 另一个有义务请求缺 publication.json -> 报 partial
-            run_mix = base / "run-mix"
-            pm_none = run_mix / "native-requests" / "req-exempt"
-            pm_none.mkdir(parents=True)
-            (pm_none / "request.json").write_text(json.dumps({"request_file": "doc/features/AR90007/requests/r1/request.json"}), encoding="utf-8")
-            (pm_none / "publication.json").write_text(json.dumps({"decision": {"mode": "none", "rule": {"required": False}}}), encoding="utf-8")
-            pm_obl = run_mix / "native-requests" / "req-obligated"
-            pm_obl.mkdir(parents=True)
-            (pm_obl / "request.json").write_text(json.dumps({"request_file": "doc/features/AR90007/requests/r2/request.json"}), encoding="utf-8")
-            d_mix = measure_run.native_delegations({"present": False, "read": [], "problems": []}, run_dir=run_mix)["delegations"]
-            n_mix = d_mix["native_invocations"]
-            self.assertEqual("partial", n_mix["status"], f"免稿只影响自己，另一有义务请求缺证必须报 partial：{n_mix}")
-            self.assertEqual(1, n_mix["not_applicable_requests"])
-            self.assertIn("doc/features/AR90007/requests/r2/request.json", n_mix["unverified_requests"])
+            # 6) 一行缺投递身份：只有这一行未知，其他行保留准确值，总数给已知下界
+            vague = count("run-1", events=stream + [ended(author, "inv-noid", timestamp=f"2026-12-22T01:02:{sec}Z") for sec in ("00", "30")])
+            self.assertEqual(("partial", None, 1), (vague["status"], vague["duplicate_deliveries"], vague["duplicate_deliveries_min"]), vague)
+            by_call = {row["invoke_id"]: row["duplicate_deliveries"] for row in vague["items"]}
+            self.assertEqual([None, 1, 0], [by_call[c] for c in ("inv-noid", "inv-v1", "inv-a1")])
 
-            # 4) 缺角色（事件缺 role 与 design-result.json 缺 role）与映射冲突（同目录/同 run_id 指向不同 request_file）：
-            #    不补造 unknown / design-author、不后写覆盖、不吞掉其他可核记录
-            run_rc = base / "run-role-conflict"
-            p_conf = run_rc / "native-requests" / "conf-dir"
-            p_conf.mkdir(parents=True)
-            (p_conf / "request.json").write_text(json.dumps({"request_file": "doc/features/C1/req/request.json", "run_id": "run-dup"}), encoding="utf-8")
-            (p_conf / "manifest.json").write_text(json.dumps({"request_file": "doc/features/C2/req/request.json", "run_id": "run-dup"}), encoding="utf-8")
-            (p_conf / "publication.json").write_text(json.dumps({"author": {"invoke_id": "inv-conf"}}), encoding="utf-8")
-            p_good = run_rc / "native-requests" / "good-dir"
-            p_good.mkdir(parents=True)
-            good_req = "doc/features/GOOD/req/request.json"
-            (p_good / "request.json").write_text(json.dumps({"request_file": good_req}), encoding="utf-8")
-            (p_good / "design-result.json").write_text(json.dumps({"outcome": {"invokeId": "inv-norole", "ok": True, "output": "ok"}}), encoding="utf-8")
-            (run_rc / "state.json").write_text(json.dumps({
-                "closure": {"publish_state": {"request_file": good_req, "authoritative_completion": True, "required": True, "complete": True,
-                                              "accepted_invocations": [{"role": "design-publication-author", "invoke_id": "inv-good-1"}]}},
-            }), encoding="utf-8")
-            ev_rc = [
-                {"type": "agent_invoke_start", "request_file": good_req, "role": "design-publication-author", "invoke_id": "inv-good-1", "provider_session_id": "s-good"},
-                {"type": "agent_invoke_start", "request_file": good_req, "invoke_id": "inv-ev-norole"},  # 缺 role：不得补 unknown
-                {"type": "agent_invoke_start", "feature": "AR90006", "role": "design-publication-author", "invoke_id": "inv-orphan"},  # 缺 request_file
-            ]
-            n_rc = measure_run.native_delegations({"present": False, "read": [], "problems": []}, run_dir=run_rc, events=ev_rc)["delegations"]["native_invocations"]
-            self.assertEqual("partial", n_rc["status"], n_rc)
-            self.assertEqual(1, n_rc["dispatched"], f"合法 inv-good-1 不能被冲突/缺角色吞掉，且缺角色不得补造记录：{n_rc}")
-            self.assertEqual(1, n_rc["accepted_final"], n_rc)
-            self.assertNotIn("unknown", n_rc["by_role"])
-            self.assertNotIn("design-author", n_rc["by_role"])
-            self.assertIn(f"missing_role:{good_req}:inv-norole", n_rc["unverified_requests"])
-            self.assertIn(f"missing_role:{good_req}:inv-ev-norole", n_rc["unverified_requests"])
-            self.assertIn("unattributed_event:inv-orphan", n_rc["unverified_requests"])
-            self.assertIn("doc/features/C1/req/request.json", n_rc["unverified_requests"])
-            self.assertIn("doc/features/C2/req/request.json", n_rc["unverified_requests"])
-
-            # 5) 局部缺可靠投递身份：只影响 inv-noid 本行（None），保留 inv-v1 准确值（1），整体报 partial + 已知下界 duplicate_deliveries_min=1
-            ev_local_noid = list(events1) + [
-                {"type": "agent_invoke_end", "request_file": req_canon, "role": "design-publication-author", "invoke_id": "inv-noid", "status": "passed", "exit_code": 0, "timestamp": "2026-12-22T01:02:00Z"},
-                {"type": "agent_invoke_end", "request_file": req_canon, "role": "design-publication-author", "invoke_id": "inv-noid", "status": "passed", "exit_code": 0, "timestamp": "2026-12-22T01:02:30Z"},
-            ]
-            n_noid = measure_run.native_delegations({"present": False, "read": [], "problems": []}, run_dir=run1, events=ev_local_noid)["delegations"]["native_invocations"]
-            self.assertEqual("partial", n_noid["status"], n_noid)
-            self.assertIsNone(n_noid["duplicate_deliveries"])
-            self.assertEqual(1, n_noid["duplicate_deliveries_min"], n_noid)
-            by_noid = {item["invoke_id"]: item for item in n_noid["items"]}
-            self.assertIsNone(by_noid["inv-noid"]["duplicate_deliveries"])
-            self.assertEqual(1, by_noid["inv-v1"]["duplicate_deliveries"], "他行准确重复计数不得被局部缺身份清为 None")
-            self.assertEqual(0, by_noid["inv-a1"]["duplicate_deliveries"])
-
-            # 6) 采集失败 / 损坏 JSON -> status=unknown 且计数全为 None（不填 0）
-            run3 = base / "run-3"
-            p3 = run3 / "native-requests" / "req-bad"
-            p3.mkdir(parents=True)
-            (p3 / "publication.json").write_text("{corrupt json", encoding="utf-8")
-            d3 = measure_run.native_delegations({"present": False, "read": [], "problems": []}, run_dir=run3)["delegations"]
-            n3 = d3["native_invocations"]
-            self.assertEqual("unknown", n3["status"], n3)
-            self.assertIsNone(n3["dispatched"])
-            self.assertIsNone(n3["accepted_final"])
-            self.assertTrue(n3["problems"])
+            # 7) 回件损坏是未知，不是 0
+            broken = count("run-broken", "{corrupt json")
+            self.assertEqual(("unknown", None, None), (broken["status"], broken["dispatched"], broken["accepted_final"]), broken)
+            self.assertTrue(broken["problems"])
 
 
 if __name__ == "__main__":

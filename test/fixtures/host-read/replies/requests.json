@@ -1,0 +1,19 @@
+{
+ "items": [
+  {
+   "request_file": "doc/reports/request/r1/component-design/request.json",
+   "subject_id": "LOCAL-1",
+   "locator": null,
+   "design_target": null,
+   "origin_feature": null,
+   "origin_request": null,
+   "target_matches": true,
+   "output_root": null,
+   "plugin_id": null,
+   "recorded_document_sha256": null,
+   "match_reason": "主体一致",
+   "pending_operation_id": null,
+   "pending_unknown_reason": null
+  }
+ ]
+}

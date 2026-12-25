@@ -20,6 +20,8 @@ scenarios:
   - test_in_place_adapt_and_distribution.py::S42LegacyCleanupNativeInstallAndRetiredFlagsTests::test_s02_maison31_manifest_readonly_entries_and_lossless_209_upgrade
   - test_in_place_adapt_and_distribution.py::S42LegacyCleanupNativeInstallAndRetiredFlagsTests::test_real_198_legacy_cleanup_native_install_adapt_deferred_scan_and_2x_upgrade
   - test_s01_cli_and_adaptation.py::S01IsolatedInstallAnd1xMigrationTests::test_new_install_1x_migration_conflict_protection_and_reentry
+  - test_in_place_adapt_and_distribution.py::S42LegacyCleanupNativeInstallAndRetiredFlagsTests::test_s04_non_default_root_keeps_choices_across_upgrade
+  - test_in_place_adapt_and_distribution.py::S42LegacyCleanupNativeInstallAndRetiredFlagsTests::test_s07_adapter_files_bridge_dedup_and_real_fetch
 - id: S0-3
   stage: S0
   title: 所有权与内网交付
@@ -29,6 +31,17 @@ scenarios:
   nodes:
   - test_adapt_ownership.py::TheAdaptedVersionIsWrittenByTheScript::test_knowledge_due_for_adaptation_needs_matching_independent_evidence
   - test_in_place_adapt_and_distribution.py::S10DistributionAndFrameworkContractTests::test_two_round_intranet_import_preserves_adapters_and_business_install_uses_same_release
+  - test_adapt_ownership.py::OnlyKnowledgeChangesReopenAdaptation::test_managed_files_are_told_apart_by_what_depends_on_them
+  - test_adapt_ownership.py::OnlyKnowledgeChangesReopenAdaptation::test_unreadable_enterprise_knowledge_keeps_the_recorded_conclusion
+  - test_adapt_ownership.py::OnlyKnowledgeChangesReopenAdaptation::test_versions_and_channels_do_not_reopen_adaptation_but_enterprise_changes_ask_for_a_look
+  - test_adapt_ownership.py::TheProjectListIsNeverReplacedByAnEmptyOne::test_a_lost_list_is_restored_from_the_repository_not_recreated
+  - test_adapt_ownership.py::TheProjectListIsNeverReplacedByAnEmptyOne::test_knowledge_from_1x_keeps_its_order_and_switches
+  - test_publish_to_demo.py::TwoPackagesFromOneSource::test_one_source_gives_two_identified_packages_and_both_install
+  - test_publish_to_demo.py::TwoPackagesFromOneSource::test_packages_carry_no_batch_numbers_or_case_answers
+  - test_publish_to_demo.py::TwoPackagesFromOneSource::test_the_receipt_separates_installed_retained_and_effective
+  - test_publish_to_demo.py::TwoPackagesFromOneSource::test_unfit_sources_stop_before_anything_is_written
+  - test_adapt_ownership.py::OnlyKnowledgeChangesReopenAdaptation::test_what_gets_recorded_is_the_version_the_reviewer_actually_read
+  - test_adapt_ownership.py::OnlyKnowledgeChangesReopenAdaptation::test_a_project_without_enterprise_knowledge_registers_without_naming_one
 - id: S0-4
   stage: S0
   title: 脏目标拒发布
@@ -46,6 +59,8 @@ scenarios:
   nodes:
   - test_s02_s03_plugin_and_report_governance.py::S02ProviderAndPackagingTests::test_native_install_bridges_survive_removal_of_staged_source
   - test_s37_activation_auto_adapt.py::S41R2LiveStoryBridgeTests::test_s41_r2_live_story_bridge_commands_and_all_routes
+  - test_adapt_ownership.py::FeedbackWorksWhereverTheExtensionIsInstalled::test_the_command_written_in_the_skill_runs_from_a_renamed_extension_directory
+  - test_s04_review_and_publish.py::Feedback::test_feedback_transfers_original_message
 - id: S0-6
   stage: S0
   title: CLI 入口只读与幂等
@@ -64,6 +79,7 @@ scenarios:
   - test_s02_materials_and_blueprint.py::S03AcquireAndFetchSourceTests::test_s03_auto_topup_external_fetch_source_and_maison_31_validation
   - test_requirement_system.py::TestFetch::test_pulls_three_documents_into_one_batch
   - test_requirement_system.py::TestFetch::test_review_attachments_are_inputs_in_their_own_batch
+  - test_s02_materials_and_blueprint.py::S03AcquireAndFetchSourceTests::test_the_real_host_carries_the_confirmed_selection_into_acquisition
 - id: S1-2
   stage: S1
   title: 版本采用
@@ -83,6 +99,21 @@ scenarios:
   - test_s02_materials_and_blueprint.py::S03AcquireAndFetchSourceTests::test_r8_2_materialization_origin_standalone_images_and_split_fidelity
   - test_material_delivery.py::MarkdownKeepsItsPictures::test_a_new_picture_reaches_the_top_of_the_reading_chain
   - test_material_delivery.py::SupplementForImagesOnlyLeavesTheTextAlone::test_the_text_is_not_adopted_the_figure_lands_and_version_moves
+  - test_s02_materials_and_blueprint.py::OneInventoryServesEveryEntry::test_a_ticket_with_only_a_dropped_in_draft_is_a_ticket
+  - test_s02_materials_and_blueprint.py::OneInventoryServesEveryEntry::test_asking_only_for_the_files_or_for_a_plain_folder_reads_directly
+  - test_s02_materials_and_blueprint.py::OneInventoryServesEveryEntry::test_dropped_in_drafts_and_supplements_travel_together
+  - test_s02_materials_and_blueprint.py::OneInventoryServesEveryEntry::test_the_draft_may_land_elsewhere_while_the_materials_stay
+  - test_s02_materials_and_blueprint.py::OneInventoryServesEveryEntry::test_one_bad_file_or_a_picture_nobody_wants_does_not_hold_the_rest
+  - test_s02_materials_and_blueprint.py::OneInventoryServesEveryEntry::test_only_a_reply_the_host_ties_to_this_question_settles_the_scope
+  - test_s02_materials_and_blueprint.py::OneInventoryServesEveryEntry::test_review_returns_with_the_same_name_both_arrive
+  - test_s02_materials_and_blueprint.py::OneInventoryServesEveryEntry::test_unused_text_leaves_the_combined_draft_and_cannot_sneak_back
+  - test_s02_materials_and_blueprint.py::OneInventoryServesEveryEntry::test_without_the_host_reads_only_the_dependent_step_waits
+  - test_s02_materials_and_blueprint.py::OneInventoryServesEveryEntry::test_a_correction_nobody_asked_for_reaches_the_designer
+  - test_s02_materials_and_blueprint.py::OneInventoryServesEveryEntry::test_a_new_version_waits_for_its_own_answer
+  - test_s02_materials_and_blueprint.py::OneInventoryServesEveryEntry::test_a_word_about_one_file_leaves_the_other_choices_at_their_version
+  - test_s02_materials_and_blueprint.py::OneInventoryServesEveryEntry::test_a_ticket_is_the_same_whether_named_by_number_or_by_its_folder
+  - test_s02_materials_and_blueprint.py::OneInventoryServesEveryEntry::test_pictures_are_told_apart_by_where_they_sit
+  - test_s02_materials_and_blueprint.py::OneInventoryServesEveryEntry::test_the_designer_holds_a_piece_only_when_its_own_file_is_there
 - id: S1-4
   stage: S1
   title: 需求来源判定
@@ -91,6 +122,10 @@ scenarios:
   layer: L1
   nodes:
   - test_requirement_source.py::BothSidesOfCoreJudgeTheSame::test_a_leftover_detail_file_does_not_make_a_local_requirement_remote
+  - test_requirement_source.py::OnlyTheInstalledEnterpriseLayerDecides::test_base_package_never_reaches_an_enterprise_system
+  - test_requirement_source.py::OnlyTheInstalledEnterpriseLayerDecides::test_broken_enterprise_script_is_not_a_local_ticket
+  - test_requirement_source.py::OnlyTheInstalledEnterpriseLayerDecides::test_local_source_still_gets_a_publication_verdict
+  - test_requirement_source.py::OnlyTheInstalledEnterpriseLayerDecides::test_swapping_only_the_rule_moves_fetching_and_publication
 - id: S1-5
   stage: S1
   title: 材料充分性与澄清
@@ -137,8 +172,13 @@ scenarios:
   consequence: 区分禁用、缺件与可达原文，判断适用性由模型负责
   layer: L2
   nodes:
-  - test_neutral_knowledge.py::ActiveKnowledge::test_current_sources_and_disabled
   - test_neutral_knowledge.py::ActiveKnowledge::test_same_exception_in_each_position
+  - test_knowledge_task.py::InstalledKnowledge::test_each_source_reports_its_own_state
+  - test_knowledge_task.py::InstalledKnowledge::test_query_reads_headers_and_adaptation_checks_bodies
+  - test_knowledge_task.py::InstalledKnowledge::test_same_rule_id_in_two_places_stays_apart
+  - test_neutral_knowledge.py::ActiveKnowledge::test_disabled_and_lost_items_leave_the_rest
+  - test_neutral_knowledge.py::ActiveKnowledge::test_only_pointers_into_the_plugin_itself_are_refused
+  - test_neutral_knowledge.py::ActiveKnowledge::test_policy_lists_both_catalogs_and_every_enabled_source
 - id: S2-6
   stage: S2
   title: 闭合与止点
@@ -228,6 +268,7 @@ scenarios:
   nodes:
   - test_s05_cu_short_request_and_phases.py::WorkUnitInputs::test_all_methods_reach_one_author
   - test_cu_knowledge_chain.py::DesignEvidence::test_outlets_observe_the_values_and_actual_report_count
+  - test_cu_knowledge_chain.py::DesignEvidence::test_s03_only_public_queries_are_exported_and_knowledge_faults_are_told_apart
 - id: S5-8
   stage: S5
   title: 用量分责
@@ -243,12 +284,25 @@ scenarios:
   layer: L2
   nodes:
   - test_s03_story_and_svg.py::StoryDraft::test_readonly_structure_and_local_observer
-  - test_s06_update_and_usage.py::Update::test_edition_inputs_and_request_boundaries
   - test_s03_story_and_svg.py::StoryDraft::test_full_design_uses_its_own_admitted_acceptance
   - test_s03_story_and_svg.py::StoryDraft::test_only_this_requests_formal_ids_reach_the_local_check
-  - test_s03_story_and_svg.py::StoryDraft::test_r8_1_check_reuses_detail_and_distinguishes_standalone_unreviewed_verified_drift_ambiguous
   - test_s03_story_and_svg.py::StoryDraft::test_r8_3_8_4_chapters_guides_and_story_tool_scratch_helpers
   - test_s03_story_and_svg.py::StoryDraft::test_s05_story_validate_protocol_coordinator_entries_and_dependency_invalidation
+  - test_prompt_pages.py::PromptPages::test_every_stage_page_reaches_that_stage_whatever_the_host_calls_the_moment
+  - test_prompt_pages.py::PromptPages::test_every_taught_command_is_one_the_cli_accepts
+  - test_prompt_pages.py::PromptPages::test_links_and_anchors_lead_somewhere
+  - test_prompt_pages.py::PromptPages::test_pages_do_not_teach_what_the_host_or_the_rules_decide
+  - test_s03_story_and_svg.py::StoryDraft::test_check_keeps_each_conclusion_apart
+  - test_s03_story_and_svg.py::OneReadingOfTheStory::test_a_drifted_diagram_comes_with_both_ready_made_commands
+  - test_s03_story_and_svg.py::OneReadingOfTheStory::test_a_group_left_unnumbered_is_reported_and_filled_in_one_go
+  - test_s03_story_and_svg.py::OneReadingOfTheStory::test_a_local_check_stays_inside_this_ticket
+  - test_s03_story_and_svg.py::OneReadingOfTheStory::test_an_unsafe_picture_stops_the_whole_write
+  - test_s03_story_and_svg.py::OneReadingOfTheStory::test_figures_sources_and_views_are_located_one_by_one
+  - test_s03_story_and_svg.py::OneReadingOfTheStory::test_parsing_reads_only_signed_files_and_declared_code
+  - test_s03_story_and_svg.py::OneReadingOfTheStory::test_the_same_defects_are_seen_at_all_four_places
+  - test_s03_story_and_svg.py::OneReadingOfTheStory::test_the_users_own_words_decide_which_pictures_must_be_looked_at
+  - test_s03_story_and_svg.py::StoryDraft::test_the_local_check_reports_without_touching_the_draft
+  - test_s03_story_and_svg.py::OneReadingOfTheStory::test_a_finished_draft_received_on_its_originals_needs_no_invented_numbers
 - id: S7-2
   stage: S7
   title: 图的损坏、失鲜与阅读态
@@ -258,6 +312,7 @@ scenarios:
   nodes:
   - test_figure_view.py::ExistingFigures::test_inline_and_authorized_view
   - test_figure_view.py::ExistingFigures::test_first_enhancement_from_status_and_back
+  - test_figure_view.py::ExistingFigures::test_changing_a_live_figure_asks_who_owns_the_draft_first
 - id: S7-3
   stage: S7
   title: 人读稿送达
@@ -267,19 +322,23 @@ scenarios:
   nodes: []
 - id: S8-1
   stage: S8
-  title: 独立读者任务备料
-  trigger: 候选整篇正文、图面与依据生成任务
-  consequence: 同版可读，缺件阻断，调度收件未接
+  title: 独立读者核成稿
+  trigger: 宿主派独立读者核同版正文、图面与依据
+  consequence: 每张图都有对应的具体观察；否决后补证再审，没变化不重审
   layer: L2
   nodes:
-  - test_s06_update_and_usage.py::Update::test_reader_task_is_bound_to_real_images_and_basis
+  - test_s03_story_and_svg.py::StoryDraft::test_s11_structure_check_boundaries_and_native_independent_review_loop
+  - test_s03_story_and_svg.py::StoryDraft::test_s05_r09_per_figure_observations_and_acceptance_boundaries
+  - test_s04_review_and_publish.py::NativePublication::test_a_knowledge_change_goes_to_the_reader_first_once_the_sources_are_narrowed
 - id: S8-2
   stage: S8
   title: 归档全链
   trigger: 冲突决策→归档→局部续传→半途失败重试→远端改后恢复
   consequence: 只补缺项；恢复冲突确认
   layer: L2
-  nodes: []
+  nodes:
+  - test_s08_archive_operations.py::HalfWritten::test_five_steps_four_writes_one_backup
+  - test_s08_archive_operations.py::PuttingItBack::test_restore_brings_back_the_body_and_reports_figures_that_no_longer_match
 - id: S9-1
   stage: S9
   title: 结案门
@@ -292,6 +351,7 @@ scenarios:
   - test_multi_case_cli.py::S10ControlSurfacePromptSegmentStopAndSourceGuard::test_conclude_gate_single_case_stop_and_checkpoint_review_bundle
   - test_multi_case_cli.py::S07NeutralObservationAndUserChoiceTests::test_r1_r4_product_status_complete_early_end_guard_and_derive_case_action
   - test_multi_case_cli.py::S07NeutralObservationAndUserChoiceTests::test_s01_worker_pop_conclude_rejects_drift_missing_digest_queued_reply_and_same_invocation_coding
+  - test_multi_case_cli.py::S07NeutralObservationAndUserChoiceTests::test_s01_the_real_host_read_knows_the_run_it_received
 - id: S9-2
   stage: S9
   title: 停轮与原样送达
@@ -316,39 +376,132 @@ scenarios:
   - test_s06_update_and_usage.py::Update::test_independent_decision_cannot_be_replaced_by_current_work
   - test_s06_update_and_usage.py::Update::test_installed_update_example_is_actionable
   - test_s06_update_and_usage.py::Update::test_restore_shared_dependency_preserves_both_versions
+  - test_s06_update_and_usage.py::Update::test_a_candidate_written_from_changed_material_never_reaches_the_draft
+  - test_s06_update_and_usage.py::Update::test_a_shown_picture_brings_the_files_it_is_made_of
+  - test_s06_update_and_usage.py::Update::test_first_update_compares_with_what_was_delivered_and_later_ones_with_what_was_handled
+  - test_s06_update_and_usage.py::Update::test_legacy_records_and_returned_drafts_are_compared_without_guessing
+  - test_s06_update_and_usage.py::Update::test_one_sentence_changed_does_not_force_the_whole_old_draft_renumbered
+  - test_s06_update_and_usage.py::Update::test_only_bytes_the_script_wrote_count_as_ours
+  - test_s06_update_and_usage.py::Update::test_publication_policy_covers_every_scale_and_intent
+  - test_s06_update_and_usage.py::Update::test_undo_takes_back_only_the_paragraph_this_round_wrote
+  - test_s06_update_and_usage.py::Update::test_who_owns_the_draft_decides_where_it_is_edited
+  - test_s06_update_and_usage.py::Update::test_a_correction_after_opening_stops_the_round_even_when_nothing_on_disk_moved
+  - test_s06_update_and_usage.py::Update::test_undo_asks_who_owns_the_draft_before_it_writes
+  - test_s06_update_and_usage.py::Update::test_another_round_with_the_same_materials_does_not_vouch_for_this_one
 - id: S11-1
   stage: S11
   title: 归档写入与读回
-  trigger: 缺交付清单、本地稿改动、附件缺盘、纯本地单；普通发布
-  consequence: 各自点名拒绝且早于远端写；原样时照常写入并按同一交付包读回
+  trigger: 没有正式收件、签收后又改稿、清单里有仅本地图或缺件、渠道没启用；普通归档
+  consequence: 各自点名拒绝且早于远端写；清单内逐件写入并读回，清单外旧件不传不挡
   layer: L2
   nodes:
-  - test_requirement_system.py::TestArchive::test_local_change_missing_delivery_set_and_local_ticket_stop_without_writing
-  - test_requirement_system.py::TestArchive::test_the_delivery_is_written_and_read_back
   - test_s04_review_and_publish.py::NativePublication::test_verified_receipt_and_pending_recovery
-  - test_s04_review_and_publish.py::ChannelBoundary::test_backup_failure_identical_and_absent
-  - test_s04_review_and_publish.py::ChannelBoundary::test_feedback_transfers_original_message
-  - test_s04_review_and_publish.py::ChannelBoundary::test_7_6_archive_story_preserves_safe_recovery_adapter_missing_reason
+  - test_s04_review_and_publish.py::NativePublication::test_s13_standalone_archive_follows_what_this_request_requires
+  - test_s08_archive_operations.py::WhatGoesUp::test_a_proven_empty_reference_set_sends_the_named_files_and_asks_no_link_proof
+  - test_s08_archive_operations.py::WhatGoesUp::test_everything_listed_arrives_and_leftovers_neither_travel_nor_block
+  - test_s08_archive_operations.py::WhatGoesUp::test_files_named_for_this_upload_only_count_once
+  - test_s08_archive_operations.py::WhatGoesUp::test_only_a_formally_received_version_goes_up
+  - test_s08_archive_operations.py::WhatGoesUp::test_the_channel_must_be_switched_on_and_the_sheet_says_how
+  - test_s08_archive_operations.py::WhatGoesUp::test_what_may_not_travel_is_refused_before_anything_is_sent
+  - test_s08_archive_operations.py::WhatGoesUp::test_a_body_the_channel_changed_without_attachments_is_not_sent
+  - test_s08_archive_operations.py::WhatGoesUp::test_a_provider_may_ask_for_link_proof_even_when_nothing_is_cited
+  - test_s08_archive_operations.py::ReadsStayInsideTheReceipt::test_each_entry_opens_only_what_the_request_lists
+  - test_s08_archive_operations.py::WhoseReceipt::test_a_locally_received_draft_goes_to_the_one_target_the_user_named
+  - test_s08_archive_operations.py::WhoseReceipt::test_a_locally_received_draft_that_no_longer_holds_stays_home
+  - test_s08_archive_operations.py::WhoseReceipt::test_a_managed_archive_accepts_a_basis_made_of_business_sources
+  - test_s08_archive_operations.py::WhoseReceipt::test_a_missing_channel_script_shows_up_before_anyone_tries
+  - test_s08_archive_operations.py::WhoseReceipt::test_the_same_number_from_another_provider_cannot_lend_its_receipt
+  - test_s08_archive_operations.py::ReadsStayInsideTheReceipt::test_an_unsettled_owner_never_widens_what_is_read
+  - test_s08_archive_operations.py::ReadsStayInsideTheReceipt::test_an_earlier_round_does_not_lend_its_files_to_this_request
+  - test_s08_archive_operations.py::WhoseReceipt::test_a_folder_names_the_ticket_only_when_it_is_the_tickets_own
 - id: S11-2
   stage: S11
   title: 恢复与冲突
-  trigger: 缺恢复准备、外部并发改动、目标已在；真还原
-  consequence: 拒写或保持字节并给正常回执；还原读回旧正文、保留本地稿与远端附件
+  trigger: 多次归档、备份缺失、平台被第三方改过、已是目标；真还原
+  consequence: 说不清就不写，覆盖前先备份；还原读回旧正文，本地稿与平台附件不动，图文对不上时说明
   layer: L2
   nodes:
-  - test_requirement_system.py::TestRestore::test_restore_guards_missing_prep_remote_change_and_already_at_target
-  - test_requirement_system.py::TestRestore::test_restore_returns_the_previous_body_and_leaves_the_attachments
-  - test_s04_review_and_publish.py::ChannelBoundary::test_archive_restore_original_while_local_moves_on
+  - test_s08_archive_operations.py::PuttingItBack::test_a_declined_restore_is_remembered_and_an_already_restored_page_is_only_read
+  - test_s08_archive_operations.py::PuttingItBack::test_a_missing_backup_is_not_replaced_by_the_local_draft
+  - test_s08_archive_operations.py::PuttingItBack::test_restore_brings_back_the_body_and_reports_figures_that_no_longer_match
+  - test_s08_archive_operations.py::PuttingItBack::test_several_archives_ask_which_one_and_a_foreign_version_is_backed_up_first
+  - test_s08_archive_operations.py::PuttingItBack::test_the_sheet_keeps_the_old_operation_and_the_current_draft_apart
+  - test_s08_archive_operations.py::PuttingItBack::test_a_closed_channel_stops_a_restore_but_a_changed_draft_does_not
+  - test_s08_archive_operations.py::WholeOperation::test_taking_back_the_very_upload_does_not_wait_for_its_link_proof
 - id: S11-3
   stage: S11
-  title: 发布身份保护
-  trigger: 同一张外部票走初拉、部分写、重观察、有效发布、恢复
-  consequence: 发布副本与台账不一致时不得读成新采用
+  title: 同一目标的旧账、并发与续写
+  trigger: 别的请求结果未核清、平台版本已变、只写成一部分、回执丢失、自己归档的稿又被取回
+  consequence: 先核再补没发的；未知不当成空，自己交出去的稿不当新材料
   layer: L2
   nodes:
-  - test_requirement_system.py::TestPublishIdentityAndReceiptRecovery::test_seven_states_identity_protection_and_recovery
-  - test_s04_review_and_publish.py::ChannelBoundary::test_reentry_and_conflict_cancellation
-  - test_s04_review_and_publish.py::ChannelBoundary::test_put_response_lost_then_recovered_and_restored
+  - test_s08_archive_operations.py::SamePlaceTwoWriters::test_a_blank_page_with_a_version_can_be_written_first
+  - test_s08_archive_operations.py::SamePlaceTwoWriters::test_a_managed_conflict_cannot_be_sidestepped_by_the_standalone_command
+  - test_s08_archive_operations.py::SamePlaceTwoWriters::test_a_managed_overwrite_needs_the_confirmation_itself
+  - test_s08_archive_operations.py::SamePlaceTwoWriters::test_a_settled_conflict_is_replaced_only_after_the_user_confirms_this_exact_version
+  - test_s08_archive_operations.py::SamePlaceTwoWriters::test_an_unsettled_write_from_another_request_stops_both_entrances
+  - test_s08_archive_operations.py::SamePlaceTwoWriters::test_two_writers_with_the_same_old_version_do_not_both_win
+  - test_s08_archive_operations.py::SamePlaceTwoWriters::test_unknown_is_never_treated_as_empty
+  - test_s08_archive_operations.py::SamePlaceTwoWriters::test_without_conditional_write_nothing_existing_is_touched
+  - test_s08_archive_operations.py::HalfWritten::test_a_change_beside_our_files_stops_the_rest
+  - test_s08_archive_operations.py::HalfWritten::test_a_missing_channel_script_is_named_and_the_old_operation_stays
+  - test_s08_archive_operations.py::HalfWritten::test_a_real_permission_failure_and_a_failed_backup_write_nothing
+  - test_s08_archive_operations.py::HalfWritten::test_a_refusal_says_why_and_a_rejected_first_file_counts_as_not_written
+  - test_s08_archive_operations.py::HalfWritten::test_an_old_operation_is_judged_by_the_references_it_kept
+  - test_s08_archive_operations.py::HalfWritten::test_five_steps_four_writes_one_backup
+  - test_s08_archive_operations.py::HalfWritten::test_no_record_is_not_proof_that_nothing_was_sent
+  - test_s08_archive_operations.py::HalfWritten::test_someone_else_changing_a_sent_file_is_a_conflict_not_an_unknown
+  - test_s08_archive_operations.py::HalfWritten::test_the_standalone_command_walks_the_same_two_steps
+  - test_s08_archive_operations.py::KnowingOurOwnDraft::test_the_body_we_delivered_comes_back_as_a_return_not_as_material
+  - test_s08_archive_operations.py::SharedArithmetic::test_a_part_is_judged_by_what_was_read_this_time
+  - test_s08_archive_operations.py::SharedArithmetic::test_both_sides_compute_the_same_operation_id_and_scope
+  - test_s08_archive_operations.py::WhoseReceipt::test_only_the_same_provider_and_target_can_hold_this_upload_back
+  - test_s08_archive_operations.py::SamePlaceTwoWriters::test_a_page_changed_between_two_files_stops_the_rest
+  - test_s08_archive_operations.py::SamePlaceTwoWriters::test_an_overwrite_permission_covers_one_exact_version_only
+  - test_s08_archive_operations.py::SamePlaceTwoWriters::test_the_version_counts_even_when_the_bytes_are_the_same
+  - test_s08_archive_operations.py::HalfWritten::test_finishing_the_rest_needs_the_same_standing_as_the_first_write
+  - test_s08_archive_operations.py::SamePlaceTwoWriters::test_a_group_nobody_proved_elsewhere_holds_the_target_too
+  - test_s08_archive_operations.py::WholeOperation::test_managed_with_nothing_cited_is_finished_by_checking_again
+  - test_s08_archive_operations.py::WholeOperation::test_managed_with_a_cited_file_is_finished_when_the_same_version_is_confirmed
+  - test_s08_archive_operations.py::WholeOperation::test_standalone_with_nothing_cited_is_finished_when_the_same_version_is_confirmed
+  - test_s08_archive_operations.py::WholeOperation::test_standalone_with_a_cited_file_is_finished_by_checking_again
+  - test_s08_archive_operations.py::WholeOperation::test_an_upload_an_older_channel_finished_stays_finished
+  - test_s08_archive_operations.py::WholeOperation::test_checking_an_old_unfinished_upload_does_not_finish_it
+  - test_s08_archive_operations.py::WholeOperation::test_checking_an_old_finished_upload_neither_reopens_it_nor_supplies_a_baseline
+  - test_s08_archive_operations.py::WholeOperation::test_the_request_that_kept_the_references_can_still_finish_an_old_upload
+  - test_s08_archive_operations.py::HalfWritten::test_a_file_taken_off_the_formal_list_is_not_sent_by_the_rest
+  - test_s08_archive_operations.py::HalfWritten::test_the_host_list_during_its_own_pending_upload_does_not_vouch_for_the_draft
+  - test_s08_archive_operations.py::HalfWritten::test_a_file_named_only_for_that_upload_is_still_finished
+  - test_s08_archive_operations.py::WholeOperation::test_a_channel_that_writes_the_finish_time_while_checking_finishes_nothing
+  - test_s08_archive_operations.py::StillTheSameSet::test_an_upload_of_our_own_is_compared_both_ways
+  - test_s08_archive_operations.py::StillTheSameSet::test_an_upload_the_host_asked_for_is_compared_both_ways
+  - test_s08_archive_operations.py::StillTheSameSet::test_a_file_named_for_one_upload_counts_only_when_it_is_named_again
+  - test_s08_archive_operations.py::StillTheSameSet::test_sending_the_present_set_again_is_remembered_even_when_nothing_has_to_be_written
+  - test_s08_archive_operations.py::StillTheSameSet::test_a_later_upload_from_another_draft_is_not_the_present_set
+  - test_s08_archive_operations.py::StillTheSameSet::test_a_named_original_that_no_longer_matches_is_not_delivered
+  - test_s08_archive_operations.py::StillTheSameSet::test_naming_files_that_cannot_be_read_is_never_reported_as_delivered
+  - test_s08_archive_operations.py::StillTheSameSet::test_a_design_review_that_fell_behind_the_design_is_not_the_present_set
+  - test_s08_archive_operations.py::StillTheSameSet::test_going_back_to_an_earlier_draft_is_written_again
+  - test_s08_archive_operations.py::StillTheSameSet::test_a_confirmed_new_version_with_the_same_bytes_is_recorded_once
+  - test_s08_archive_operations.py::SamePlaceTwoWriters::test_another_requests_unfinished_upload_is_neither_finished_nor_forgotten
+  - test_s08_archive_operations.py::SamePlaceTwoWriters::test_a_status_without_a_named_request_names_the_owner_all_the_way
+  - test_s08_archive_operations.py::SamePlaceTwoWriters::test_an_unfinished_upload_with_no_known_owner_is_only_checked
+  - test_s08_archive_operations.py::SamePlaceTwoWriters::test_an_unfinished_upload_under_another_provider_does_not_hold_this_one
+  - test_s08_archive_operations.py::SameNumberAnotherUse::test_a_use_changed_and_changed_back_is_the_one_on_record_each_time
+  - test_s08_archive_operations.py::SameNumberAnotherUse::test_what_makes_it_another_use_and_what_does_not
+  - test_s08_archive_operations.py::SameNumberAnotherUse::test_a_raised_proof_requirement_holds_until_it_is_registered_and_proven
+  - test_s08_archive_operations.py::SameNumberAnotherUse::test_every_change_of_the_proof_requirement_gets_its_own_registration
+  - test_s08_archive_operations.py::SameNumberAnotherUse::test_a_changed_proof_requirement_is_not_mixed_into_an_unfinished_upload
+  - test_s08_archive_operations.py::SameNumberAnotherUse::test_a_record_that_never_kept_the_request_s_own_requirement
+  - test_s08_archive_operations.py::SameNumberAnotherUse::test_checking_the_old_upload_never_signs_for_a_new_use
+  - test_s08_archive_operations.py::SameNumberAnotherUse::test_a_new_use_is_not_mixed_into_an_unfinished_upload
+  - test_s08_archive_operations.py::SameNumberAnotherUse::test_a_registration_cut_short_is_picked_up_where_it_stopped
+  - test_s08_archive_operations.py::SameNumberAnotherUse::test_a_new_use_still_needs_everything_a_new_upload_needs
+  - test_s08_archive_operations.py::SamePlaceTwoWriters::test_the_same_bytes_from_another_request_are_recorded_as_its_own
+  - test_s08_archive_operations.py::SamePlaceTwoWriters::test_the_host_asking_for_the_second_request_records_it_too
+  - test_s08_archive_operations.py::SamePlaceTwoWriters::test_two_requests_kept_in_one_folder_do_not_lend_each_other_results
+  - test_s08_archive_operations.py::SamePlaceTwoWriters::test_matching_bytes_do_not_stand_in_for_the_second_requests_own_conditions
+  - test_s08_archive_operations.py::SamePlaceTwoWriters::test_a_draft_whose_ticket_has_no_folder_yet_does_not_pick_up_someone_elses_record
 - id: S12-1
   stage: S12
   title: 独立更新结算与旧账保护
@@ -358,8 +511,8 @@ scenarios:
   nodes:
   - test_usage_entries.py::StoryCommandsRecordUse::test_an_update_round_runs_from_inputs_begin_to_closing
   - test_usage_entries.py::StoryCommandsRecordUse::test_late_settlement_keeps_completion_version_and_last_actor
-  - test_usage.py::WriteProtection::test_7_5_real_producer_reports_strict_r05_and_no_settlement_clock
   - test_usage.py::WriteProtection::test_s07_update_completion_preserved_when_start_missing_and_unattributable_rejected
+  - test_usage_entries.py::StoryCommandsRecordUse::test_a_signed_story_is_settled_once_per_accepted_call
 - id: S12-2
   stage: S12
   title: 写保护与失败收敛
@@ -369,6 +522,9 @@ scenarios:
   nodes:
   - test_usage.py::WriteProtection::test_two_requirements_written_at_once_both_survive
   - test_usage.py::WriteProtection::test_no_authority_for_managed_or_unfinished_work
+  - test_usage.py::WriteProtection::test_a_direct_edit_is_recorded_only_from_what_the_host_accepted
+  - test_usage.py::WriteProtection::test_paths_come_only_from_a_unit_the_host_recognises
+  - test_usage.py::WriteProtection::test_the_ledger_adds_up_exactly_what_the_host_reported
 - id: S12-3
   stage: S12
   title: 统计归属
@@ -390,6 +546,8 @@ scenarios:
   - test_run_measurement.py::GateConclusionsAreCountedByKind::test_gate_conclusions_are_counted_by_kind_and_unknown_when_truncated
   - test_run_measurement.py::S07DelegationAndObservationTests::test_s16_progress_query_with_paths_and_damaged_or_manifest_only_parent_unknown
   - test_run_measurement.py::S01MeasurementAndAttributionTests::test_s08_native_invocations_dedup_waiting_not_passed_and_no_unknown_as_zero
+  - test_multi_case_cli.py::Batch2ObservationClockAndWaitingTests::test_system_requirement_follows_the_case_not_the_number_format
+  - test_s07_observer_and_harness_chain.py::S01ObserverBriefAndAttributionTests::test_observer_repeats_only_what_the_host_answered_and_freezes_the_replies
 - id: S13-2
   stage: S13
   title: 隔离与越界归因
@@ -404,6 +562,9 @@ scenarios:
   - test_run_measurement.py::S16OwnSessionAndStoreReview::test_own_session_is_allowed_without_manifest_by_directory_encoding
   - test_run_measurement.py::S01MeasurementAndAttributionTests::test_child_variable_shell_listing_and_non_guessing_variable_names
   - test_run_measurement.py::S01MeasurementAndAttributionTests::test_startup_gap_aware_cross_day_and_legacy_naive_provenance
+  - test_multi_case_cli.py::OneRunPerRequirement::test_a_failed_run_is_never_started_again_by_itself
+  - test_multi_case_cli.py::OneRunPerRequirement::test_an_unconfirmed_start_is_not_repeated
+  - test_run_measurement.py::S01MeasurementAndAttributionTests::test_only_whole_old_versions_count_as_historical
 - id: S13-3
   stage: S13
   title: 预算报告与签认
@@ -464,6 +625,7 @@ scenarios:
   layer: L2
   nodes:
   - test_multi_scenario_cases.py::S10NeutralWorkspaceAndHostRoutingTest::test_s38_host_isolation_flows_through_measure_checkpoint_promote_and_retry
+  - test_multi_scenario_cases.py::Batch1RolePreflightAndRuntimeCacheTests::test_7_2_an_unready_role_stops_the_start_before_anything_is_cleaned
 - id: X3-1
   stage: X3
   title: 知识按登记送达
@@ -488,6 +650,7 @@ scenarios:
   layer: L0
   nodes:
   - test_verifier_chain_in_workspace.py::ASecondEmptyDirectoryRebuildsTheSameCombination::test_the_assembly_leaves_demo_untouched_and_records_its_inputs
+  - test_verifier_chain_in_workspace.py::AFormalRunInstallsOnlyTheCommittedCandidate::test_a_package_the_demo_never_committed_is_not_installed
 - id: X4-2
   stage: X4
   title: smoke 绑定与不代答
@@ -505,6 +668,7 @@ scenarios:
   layer: L0
   nodes:
   - test_verify_entry.py::AutoAffectedSelectionAndReport::test_s16_deleted_test_without_successor_escalates_and_real_git_add_delete_rename
+  - test_verify_entry.py::RegisteredNodesMustExist::test_a_renamed_method_stops_the_entry_instead_of_quietly_dropping_out
 - id: X4-4
   stage: X4
   title: 交回编排
@@ -513,3 +677,4 @@ scenarios:
   layer: L0
   nodes:
   - test_verify_entry.py::TheHandbackRunsInLanes::test_the_parent_prepares_once_hands_the_paths_down_and_clears_them
+  - test_verify_entry.py::FixedHostRepliesStayApart::test_they_are_counted_apart_and_never_assembled

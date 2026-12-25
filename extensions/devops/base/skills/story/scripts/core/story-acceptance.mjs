@@ -70,7 +70,7 @@ export function extractAcceptanceFromBlueprint(bp) {
   return { ids, items };
 }
 
-function classifyBlueprintSource(src, { expectedSha256 = null, subjectId = null } = {}) {
+export function classifyBlueprintSource(src, { expectedSha256 = null, subjectId = null } = {}) {
   const rel = normRel(src?.rel);
   const sha = typeof src?.sha256 === 'string' ? src.sha256.trim() : null;
   const isBpPath = isCanonicalBlueprintPath(rel);

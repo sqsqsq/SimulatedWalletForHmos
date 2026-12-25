@@ -18,6 +18,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from ext_workspace import AWAITING_HOST, HOST_READS_PUBLICLY
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SCRIPTS = REPO_ROOT / "test" / "scripts"
 #: 被测侧从它复制：宿主入口与正式发布件均以 demo 里的为准
@@ -103,6 +105,11 @@ def framework_plus_patch(cfg: dict) -> dict[str, bytes]:
         return {rel: (root / "framework" / rel).read_bytes() for rel in rels}
 
 
+ENTERPRISE = REPO_ROOT / "test" / "fixtures" / "demo-extension"
+#: 首次安装后三项选择的实际默认值，随本仓清单与宿主版本变化；装置只读出，不代开也不代关
+FIRST_INSTALL_DEFAULTS = {"story-archive-action": False, "story-validation": False, "story-policy": True}
+
+
 class AssembledFromTheFixedInputs:
     """一次装配的身份核对：被测 Framework、物化结果、开发源、demo 都按固定输入推算，不拿另一次装配互证。
     两个类各从空目录建一份 template，各自过这组核对，即两次重建结果一致。"""
@@ -111,6 +118,8 @@ class AssembledFromTheFixedInputs:
     runner: object
     _tmp: tempfile.TemporaryDirectory
 
+    #: 模板初态：`adapted` 那一支由父进程准备共享模板时走过，装配本身逐件核过
+    initial_state = "adapted"
     #: 这一轮父进程已正式装配了一份（交回时 verify 准备）：读它，不再装第二份；第二次重建的那一类从不读它
     shared = False
 
@@ -131,7 +140,7 @@ class AssembledFromTheFixedInputs:
         cls.demo_before = demo_state()
         # suite-id 带进程号：模板落在共享的系统临时目录下，并行跑时几个 worker 会撞同一条路径
         cls.template, _ = cls.runner.create_workspace_template(
-            cls.suite_root, f"{label}-{os.getpid()}", offline_dev_source=True)
+            cls.suite_root, f"{label}-{os.getpid()}", offline_dev_source=True, initial_state=cls.initial_state)
         cls.demo_after = demo_state()
 
     @classmethod
@@ -201,87 +210,113 @@ class AssembledFromTheFixedInputs:
         self.assertTrue((self.template / "framework/agents/deepseek-harness/adapter.yaml").is_file())
 
     def _assert_candidate_bytes_read_back(self) -> None:
-        """同一次装配读回完整候选安装字节：发行包、目标自有知识/适配、清单与已适配游标，装配回执与实际字节对得上。"""
+        """同一次装配读回：六种身份各自可查，模板用的就是本次组出的完整包，初态是原生安装写下的那一份，装置什么都没替用户做。"""
         import yaml
         publish = self.runner.publish_to_demo
-        demo_ext = DEMO / "doc/extensions"
         tpl_ext = self.template / "doc/extensions"
+        devops = tpl_ext / "devops"
         boundary = json.loads((self.suite_root / "workspace-boundary.json").read_text(encoding="utf-8"))
-        offline_mode = (
-            boundary.get("assembly_mode") == "offline_dev_source"
-            or (boundary.get("installed") or {}).get("mode") == "offline_dev_source_reinstall"
-        )
-        demo_files = sorted(r for r in publish.enumerate_source(demo_ext) if not r.startswith(("devops/.adapt/", ".adapt/")))
-        tpl_files = sorted(r for r in publish.enumerate_source(tpl_ext) if not r.startswith(("devops/.adapt/", ".adapt/")))
-        if offline_mode:
-            owned_prefixes = ("devops/knowledge/", "devops/adapters/")
-            self.assertEqual([r for r in demo_files if r.startswith(owned_prefixes)],
-                             [r for r in tpl_files if r.startswith(owned_prefixes)])
-            for rel in (r for r in demo_files if r.startswith(owned_prefixes)):
-                with self.subTest(demo_owned_vs_template=rel):
-                    self.assertTrue(self.runner._files_equal_text_lf_or_binary(demo_ext / rel, tpl_ext / rel))
-        else:
-            self.assertEqual(demo_files, tpl_files)
-            for rel in demo_files:
-                with self.subTest(demo_vs_template=rel):
-                    self.assertTrue(self.runner._files_equal_text_lf_or_binary(demo_ext / rel, tpl_ext / rel))
-        dev_base = self.runner.DEV_SOURCE / "devops" / "base"
-        tpl_base = tpl_ext / "devops" / "base"
-        self.assertTrue(tpl_base.is_dir(), "正式 2.0 模板必须使用 devops/base，不得回退旧 base/")
-        self.assertFalse((tpl_ext / "base").exists(), "正式 2.0 模板不得残留旧外层 base/")
-        self.assertFalse((tpl_ext / "adaptation.yaml").exists(), "正式 2.0 模板不得残留旧 adaptation.yaml")
-        self.assertFalse((tpl_ext / "devops" / "adaptation.yaml").exists(), "S40 后正式模板不得残留 devops/adaptation.yaml")
-        self.assertFalse((tpl_ext / "devops" / "knowledge-review.md").exists(), "S40 后正式模板不得跟踪 devops/knowledge-review.md")
-        dev_non_examples = sorted(r for r in publish.enumerate_source(dev_base)
-                                  if not (r == "examples" or r.startswith("examples/")))
-        self.assertEqual(dev_non_examples, sorted(publish.enumerate_source(tpl_base)))
-        for rel in dev_non_examples:
-            with self.subTest(dev_base=rel):
-                self.assertTrue(self.runner._files_equal_text_lf_or_binary(dev_base / rel, tpl_base / rel))
-        self.assertFalse((tpl_base / "examples").exists(), "template 残留已退出的 base/examples/")
-        self.assertFalse((tpl_base / ".gitignore").exists(), "template 残留已退出的 base/.gitignore")
-        pkg_manifest = tpl_ext / "devops" / "manifest.yaml"
-        self.assertTrue(pkg_manifest.is_file(), "正式 2.0 模板必须包含 devops/manifest.yaml")
-        self.assertTrue(self.runner._files_equal_text_lf_or_binary(self.runner.DEV_SOURCE / "devops" / "manifest.yaml", pkg_manifest))
-        biz_manifest = tpl_ext / "devops" / "knowledge" / "manifest.yaml"
-        self.assertTrue(biz_manifest.is_file(), "S40 正式模板必须包含 devops/knowledge/manifest.yaml")
-        pkg_ver = str(yaml.safe_load(pkg_manifest.read_text(encoding="utf-8"))["version"])
-        biz_doc = yaml.safe_load(biz_manifest.read_text(encoding="utf-8"))
-        receipt = boundary["installed"]
-        cursor = biz_doc["adapted_for"]
-        if offline_mode:
-            # 开发源替换不包含目标知识独审。以装配前业务仓游标为准，必须能发现待适配。
-            original = yaml.safe_load((demo_ext / "devops/knowledge/manifest.yaml").read_bytes())
-            self.assertEqual(original["adapted_for"], cursor)
-            self.assertEqual(original["reviewed_knowledge_digest"], biz_doc["reviewed_knowledge_digest"])
-            if cursor != pkg_ver:
-                self.assertIs(receipt["adaptation_complete"], False)
-                self.assertIn(f"adapted_for:{cursor}!={pkg_ver}", receipt["pending_reasons"])
-            else:
-                self.assertTrue(receipt["adaptation_complete"], receipt["pending_reasons"])
-        else:
-            self.assertEqual(pkg_ver, cursor, "正式安装必须按本版知识完成适配")
-        self.assertRegex(str(biz_doc.get("reviewed_knowledge_digest") or ""), r"^sha256:[a-f0-9]{16}$")
-        # 装配回执与实际装进 template 的字节对得上：版本、已适配游标与知识摘要都不是回执自说自话
-        self.assertEqual(pkg_ver, str(receipt.get("source_version")),
-                         "装配回执的源版本与实际装进 template 的插件清单不一致")
-        self.assertEqual(str(biz_doc.get("adapted_for")), str(receipt.get("adapted_for")),
-                         "装配回执的已适配游标与实际知识清单不一致")
-        self.assertEqual(str(biz_doc.get("reviewed_knowledge_digest")), str(receipt.get("reviewed_knowledge_digest")),
-                         "装配回执的知识摘要与实际知识清单不一致")
-        ident = boundary["identity"]
-        if not offline_mode:
-            self.assertEqual(ident["demo_installed"]["digest"], ident["template_extension"]["digest"])
-        else:
-            for rel_f, digest in ident["demo_installed"]["files"].items():
-                if rel_f.startswith(("devops/knowledge/", "devops/adapters/")):
-                    self.assertEqual(digest, ident["template_extension"]["files"].get(rel_f), rel_f)
-        self.assertNotEqual(ident["distribution_package"]["digest"], ident["template_extension"]["digest"],
-                            "发行包身份（纯 base/）与已安装态身份（含 knowledge/adapters/manifest/adaptation）应分开记录")
+        ident, receipt = boundary["identity"], boundary["installed"]
+        for rel in self.runner.LEGACY_LAYOUT:
+            self.assertFalse((tpl_ext / rel).exists(), f"模板残留旧布局 {rel}")
+        dev = {k.removeprefix("devops/"): v for k, v in ident["dev_source"]["files"].items()}
+        base, full = ident["base_package"]["files"], ident["complete_package"]["files"]
+        self.assertEqual(dev, base, "基础包不是开发源的 manifest.yaml 与 base/")
+        self.assertEqual({r: d for r, d in base.items() if r.startswith("base/")}, {r: d for r, d in full.items() if r.startswith("base/")})
+        self.assertEqual(sorted(p.relative_to(ENTERPRISE).as_posix() for p in (ENTERPRISE / "adapters").rglob("*") if p.is_file()),
+                         sorted(r for r in full if r.startswith("adapters/")), "完整包的企业层不是逐件来自企业目录")
+        self.assertEqual({f"devops/{r}": d for r, d in full.items()}, ident["template_installed"]["files"])
+        self.assertFalse(set(ident["project_assets"]["files"]) & set(ident["template_installed"]["files"]))
+        self.assertIn("manifest.yaml", ident["project_assets"]["files"])
+        self.assertTrue(all(r.startswith("devops/base/") or r == "devops/manifest.yaml" for r in ident["demo_installed"]["files"]))
+        self.assertEqual(ident["template_installed"]["files"],
+                         self.runner.installed_identity(tpl_ext)["mechanism"]["files"], "回执的身份与模板实际字节不同")
+
+        self.assertEqual("complete_deferred", receipt["initial_state"])
+        self.assertFalse((devops / "knowledge").exists() or (devops / ".adapt").exists())
+        self.assertIs(receipt["adaptation_complete"], False)
+        host = yaml.safe_load((tpl_ext / "manifest.yaml").read_text(encoding="utf-8"))["plugins"]["devops"]
+        self.assertEqual(host["bindings"], receipt["bindings"])
+        self.assertEqual(FIRST_INSTALL_DEFAULTS, {key: host["bindings"][key] for key in FIRST_INSTALL_DEFAULTS})
+        self.assertEqual("install", receipt["install_receipt"]["action"], "启停只能来自安装动作")
+
+        # 装配自己的守卫：少一件、换一件、无归属，或替用户改了启停、放了知识，都在起跑前停下并点名
+        package = self.suite_root / "package"
+        _base, package = self.runner.build_packages(package)
+        check = lambda: self.runner._verify_initial_state(self.template, package, "complete_deferred")  # noqa: E731
+        host_file = tpl_ext / "manifest.yaml"
+        for rel in ("manifest.yaml", "adapters/scripts/story.js", "base/hooks/ut/author.md"):
+            target, original = devops / rel, (devops / rel).read_bytes()
+            target.write_bytes(original + b"\n# changed\n")
+            with self.subTest(changed=rel), self.assertRaisesRegex(SystemExit, f"内容不同 {rel}"):
+                check()
+            target.write_bytes(original)
+        original = host_file.read_text(encoding="utf-8")
+        host_file.write_text(original.replace("story-archive-action: false", "story-archive-action: true"), encoding="utf-8")
+        with self.assertRaisesRegex(SystemExit, "启停与原生安装写下的不同.*story-archive-action"):
+            check()
+        host_file.write_text(original, encoding="utf-8")
+        (devops / "knowledge").mkdir()
+        with self.assertRaisesRegex(SystemExit, "已经有项目知识"):
+            check()
+        (devops / "knowledge").rmdir()
+        self.assertEqual({k: v for k, v in receipt.items() if k in ("bindings", "source_version", "pending_reasons")},
+                         {k: v for k, v in check().items() if k in ("bindings", "source_version", "pending_reasons")})
 
 
+class AFormalRunInstallsOnlyTheCommittedCandidate(unittest.TestCase):
+    """“稍后适配”也是正式初态：卸下重装以前，先证明要装的包就是已提交 demo 里的那一份。安装动作本身由替身代替，只看放不放行。"""
+
+    def test_a_package_the_demo_never_committed_is_not_installed(self) -> None:
+        import yaml
+        from unittest import mock
+        runner = load_runner()
+        with tempfile.TemporaryDirectory() as tmp:
+            _base, package = runner.build_packages(Path(tmp) / "packages")
+            ext = Path(tmp) / "template" / "doc" / "extensions"
+            shutil.copytree(package, ext / "devops")
+            files = {rel: "registered" for rel in runner.publish_to_demo.enumerate_source(package)}
+            (ext / "manifest.yaml").write_text(yaml.safe_dump({"schema_version": "2.0", "kind": "host", "plugins": {"devops": {"files": files, "bindings": {}}}}), encoding="utf-8")
+            (ext / "devops/knowledge").mkdir()
+            (ext / "devops/knowledge/manifest.yaml").write_text("entries: []\n", encoding="utf-8")
+            body = ext / "devops/base/hooks/blueprint/fetch-source.mjs"
+            committed = body.read_bytes()
+
+            def run(spoil=None, **kw):
+                """`spoil` 在安装替身里改一件，模拟装下的不是候选那一份。"""
+                def install(_template, _package):
+                    if spoil:
+                        body.write_bytes(committed + b"\n// another build\n")
+                    return {"action": "install"}
+                with mock.patch.object(runner, "_install_deferred", side_effect=install) as installs, \
+                        mock.patch.object(runner, "_verify_initial_state", return_value={"initial_state": "complete_deferred"}):
+                    try:
+                        return runner.install_dev_source(ext.parents[1], package, initial_state="complete_deferred", **kw), installs.call_count
+                    except SystemExit as stopped:
+                        return str(stopped), installs.call_count
+
+            done, installs = run()
+            self.assertEqual(("installed_demo_candidate", 1), (done["status"], installs), "项目知识不同不妨碍")
+            self.assertEqual(runner.installed_identity(ext)["mechanism"]["digest"], done["demo_candidate_digest"])
+            self.assertEqual("installed_offline_dev_source", run(offline_dev_source=True)[0]["status"], "离线开发源单列，不冒充候选")
+
+            body.write_bytes(committed + b"\n// older build\n")
+            stopped, installs = run()
+            self.assertIn("内容不同 base/hooks/blueprint/fetch-source.mjs", stopped)
+            self.assertEqual(0, installs, "身份不符时不能先卸掉候选再装")
+            body.write_bytes(committed)
+            (ext / "devops/adapters/scripts/extra.js").write_text("// not packed\n", encoding="utf-8")
+            self.assertEqual(0, run()[1])
+            (ext / "devops/adapters/scripts/extra.js").unlink()
+            stopped, _ = run(spoil=True)
+            self.assertIsInstance(stopped, str, stopped)
+
+
+@unittest.skipUnless(HOST_READS_PUBLICLY, AWAITING_HOST)
 class ASecondEmptyDirectoryRebuildsTheSameCombination(AssembledFromTheFixedInputs, unittest.TestCase):
-    """第二次从空目录经同一入口重建：身份核对与第一次相同，不复用第一次的任何产物。"""
+    """第二次从空目录经同一入口重建，取首装完整包并选稍后的初态：Framework、包与 demo 保护的核对与第一次相同，不复用第一次的任何产物。"""
+
+    initial_state = "complete_deferred"
 
     @classmethod
     def setUpClass(cls) -> None:

@@ -1,4 +1,5 @@
 /** 知识发现与适配共享登记和头部解析。正文结构问题在适配时集中报告。 */
+import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { extensionRoot, lines, readTextOrNull, relDisplay } from './paths.mjs';
@@ -15,13 +16,6 @@ const FORMS = { facts: ['facets', 'halves'], constraints: ['entries'], patterns:
 
 /** 上下篇的两个篇名：halves 形态的登记单元就是它们。 */
 const HALVES = ['上篇', '下篇'];
-
-function writingGuide(projectRoot) {
-  return relDisplay(projectRoot,path.join(extensionRoot(projectRoot),'devops/base/skills/story-adaptation/reference/knowledge-adaptation.md'));
-}
-
-/** 激活清单文件名（相对扩展根）。 */
-const MANIFEST_NAME = 'manifest.yaml';
 
 /** 处置列以此开头的条目是纯评审动作：不产生代码要求。 */
 const REVIEW_ACTION_MARK = '（评审动作）';
@@ -338,134 +332,93 @@ function parseFactFile(body, fm, rel, form, bad) {
   return { file: rel, name: fmText(fm.name), units };
 }
 
+/** 两处知识的目录，相对扩展根：企业的随完整包受管，项目的归宿主。清单都在各自目录的 manifest.yaml。 */
+export const KNOWLEDGE_SOURCES = { enterprise: 'devops/adapters/knowledge', project: 'devops/knowledge' };
+const ADAPTATION_FIELDS = ['adapted_for', 'reviewed_knowledge_digest', 'reviewed_enterprise_digest'];
+const PKG_VERSION_RE = /^\d+(?:\.\d+)+(?:-rc\.[1-9]\d*)?$/;
+const DIGEST_RE = /^sha256:[a-f0-9]{16}$/;
+
+/** 扩展版本形态：数字版本，可带 `-rc.N`。 */
+export const isPackageVersion = value => typeof value === 'string' && PKG_VERSION_RE.test(value);
+
+export const knowledgeManifestPath = (projectRoot, source) => path.join(extensionRoot(projectRoot), ...KNOWLEDGE_SOURCES[source].split('/'), 'manifest.yaml');
+
 /**
- * 读激活清单，返回登记的知识文件路径。
- * 清单必须可读且形状正确；`entries` 缺省或为空列表时返回空数组，存在性由各消费者分别校验。
- *
- * @returns {string[]} 相对扩展根的 POSIX 斜杠路径，按清单顺序
+ * 读一处清单的登记项与适配字段，不读正文。清单本身读不出就抛错。
+ * 传了 `issues` 时单项问题逐项收进去，其余照常返回。
  */
-function knowledgeFiles(projectRoot) {
-  return knowledgeRegistrations(projectRoot).map(r => r.file);
-}
-
-/** 2.0 私有业务知识清单相对扩展根的路径（`devops/knowledge/manifest.yaml`）。 */
-export const BIZ_KNOWLEDGE_MANIFEST = 'devops/knowledge/manifest.yaml';
-const PKG_VERSION_RE = /^(\d+(?:\.\d+)+)(?:-rc\.([1-9]\d*))?$/;
-const BIZ_DIGEST_RE = /^sha256:[a-f0-9]{16}$/;
-
-/** 解析数字扩展版本或 `-rc.N` 联验版本；非法格式返回 null。 */
-export function parsePackageVersion(value) {
-  if (typeof value !== 'string') return null;
-  const m = PKG_VERSION_RE.exec(value);
-  return m ? { core: m[1].split('.').map(Number), rc: m[2] ? Number(m[2]) : null } : null;
-}
-
-export function parseBizKnowledgeManifest(projectRoot, root = extensionRoot(projectRoot), manifestPath = path.join(root, ...BIZ_KNOWLEDGE_MANIFEST.split('/')), issues = null) {
+export function parseKnowledgeManifest(projectRoot, source, issues = null) {
+  const manifestPath = knowledgeManifestPath(projectRoot, source);
+  const disp = relDisplay(projectRoot, manifestPath);
   const raw = readTextOrNull(manifestPath);
-  if (raw === null) {
-    fail(`${relDisplay(projectRoot, manifestPath)}：读不到业务知识清单——请先运行 story adapt 建立或迁移业务知识清单`);
-  }
+  if (raw === null) fail(`${disp}：读不到知识清单`);
   let doc;
   try { doc = parseYaml(raw, { filePath: manifestPath, projectRoot }); } catch (e) {
     if (e?.category === 'environment') fail(e.message, 'environment');
-    fail(`${relDisplay(projectRoot, manifestPath)}：业务知识清单解析失败（${e.message}）——清单按 YAML 读，解析失败不当作空清单`, e?.category ?? 'syntax');
+    fail(`${disp}：知识清单解析失败（${e.message}）——解析失败不当作空清单`, e?.category ?? 'syntax');
   }
   if (!doc || typeof doc !== 'object' || Array.isArray(doc) || !Array.isArray(doc.entries)) {
-    fail(`${relDisplay(projectRoot, manifestPath)} 须为对象且含 entries 列表（每项 {path, enabled}）`);
+    fail(`${disp} 须为对象且含 entries 列表（每项 {path, enabled}）`);
   }
-  const disp = relDisplay(projectRoot, manifestPath);
-  if (doc.adapted_for !== undefined && !parsePackageVersion(doc.adapted_for)) {
+  const allowed = ['entries', ...(source === 'project' ? ADAPTATION_FIELDS : [])];
+  const alien = Object.keys(doc).filter(k => !allowed.includes(k));
+  if (alien.length) fail(`${disp} 不允许字段 ${alien.join('、')}（只支持 ${allowed.join('、')}）`);
+  if (doc.adapted_for !== undefined && !isPackageVersion(doc.adapted_for)) {
     fail(`${disp} 的 adapted_for 须为有效版本字符串（如 "1.0.0" 或 "1.0.0-rc.1"），读到 ${JSON.stringify(doc.adapted_for)}`);
   }
-  if (doc.reviewed_knowledge_digest !== undefined && (typeof doc.reviewed_knowledge_digest !== 'string' || !BIZ_DIGEST_RE.test(doc.reviewed_knowledge_digest))) {
-    fail(`${disp} 的 reviewed_knowledge_digest 须为 sha256:<16位小写十六进制>，读到 ${JSON.stringify(doc.reviewed_knowledge_digest)}`);
+  for (const key of ADAPTATION_FIELDS.slice(1)) {
+    if (doc[key] !== undefined && !DIGEST_RE.test(String(doc[key]))) {
+      fail(`${disp} 的 ${key} 须为 sha256:<16位小写十六进制>，读到 ${JSON.stringify(doc[key])}`);
+    }
   }
-  if (doc.adapters !== undefined) {
-    fail(`${disp} 不允许顶层字段 adapters（业务知识清单仅支持 entries、adapted_for、reviewed_knowledge_digest；读到 ${JSON.stringify(doc.adapters)}）`);
-  }
-  const knowRoot = path.join(root, 'devops', 'knowledge');
+  const dir = path.dirname(manifestPath);
   const seen = new Set();
-  const out = [];
-  function register(item, idx) {
-    if (!item || typeof item !== 'object' || Array.isArray(item)) {
-      fail(`${disp} 第 ${idx + 1} 项须为 {path: string, enabled: boolean}（读到 ${item === null ? 'null' : Array.isArray(item) ? 'array' : typeof item}）`);
-    }
-    if (typeof item.path !== 'string') {
-      fail(`${disp} 第 ${idx + 1} 项 path 须为字符串（读到 ${item.path === null ? 'null' : typeof item.path}）`);
-    }
-    if (typeof item.enabled !== 'boolean') {
-      const vt = item.enabled === null ? 'null' : typeof item.enabled;
-      fail(`${disp} 第 ${idx + 1} 项（${item.path}）的 enabled 须为布尔值 true/false（读到 ${vt}: ${JSON.stringify(item.enabled)}）`);
+  const entries = [];
+  const register = (item, idx) => {
+    if (typeof item?.path !== 'string' || typeof item.enabled !== 'boolean') {
+      fail(`${disp} 第 ${idx + 1} 项须为 {path: 字符串, enabled: true/false}，读到 ${JSON.stringify(item)}`);
     }
     const norm = item.path.trim().replace(/\\/g, '/').replace(/^\.\//, '');
-    if (!norm || norm.startsWith('/') || /^[A-Za-z]:/.test(norm) || norm.split('/').includes('..') || !norm.endsWith('.md') || norm === 'manifest.yaml') {
-      fail(`${disp} 第 ${idx + 1} 项路径非法「${item.path}」——须为 devops/knowledge/ 下的普通 Markdown 相对路径`);
+    if (!norm || norm.startsWith('/') || /^[A-Za-z]:/.test(norm) || norm.split('/').includes('..') || !norm.endsWith('.md')) {
+      fail(`${disp} 第 ${idx + 1} 项路径非法「${item.path}」——须为清单同目录下的普通 Markdown 相对路径`);
     }
-    const key = norm.toLowerCase();
-    if (seen.has(key)) fail(`${disp} 重复登记路径「${norm}」`);
-    seen.add(key);
-    if (item.enabled) {
-      const abs = path.join(knowRoot, ...norm.split('/'));
-      if (fs.existsSync(abs)) {
-        const st = fs.lstatSync(abs);
-        if (st.isSymbolicLink() || !st.isFile()) fail(`${disp} 启用的「${norm}」不是普通文件（拒绝链接或目录）`);
-        const realKnow = fs.realpathSync(knowRoot);
-        const realAbs = fs.realpathSync(abs);
-        if (!realAbs.startsWith(`${realKnow}${path.sep}`)) fail(`${disp} 启用的「${norm}」越出知识树目录`);
-      }
+    if (seen.has(norm.toLowerCase())) fail(`${disp} 重复登记路径「${norm}」`);
+    seen.add(norm.toLowerCase());
+    const abs = path.join(dir, ...norm.split('/'));
+    if (item.enabled && fs.existsSync(abs)) {
+      const st = fs.lstatSync(abs);
+      if (st.isSymbolicLink() || !st.isFile()) fail(`${disp} 启用的「${norm}」不是普通文件（拒绝链接或目录）`);
+      if (!fs.realpathSync(abs).startsWith(`${fs.realpathSync(dir)}${path.sep}`)) fail(`${disp} 启用的「${norm}」越出知识目录`);
     }
-    out.push({ path: norm, file: `devops/knowledge/${norm}`, enabled: item.enabled });
-  }
-  for (const [idx, item] of doc.entries.entries()) {
-    try { register(item, idx); }
-    catch (error) {
+    entries.push({ path: norm, file: `${KNOWLEDGE_SOURCES[source]}/${norm}`, enabled: item.enabled });
+  };
+  doc.entries.forEach((item, idx) => {
+    try { register(item, idx); } catch (error) {
       if (!issues) throw error;
       issues.push({ path: disp, code: 'invalid_entry', message: error.message });
     }
-  }
-  return {
-    entries: out,
-    adapted_for: doc.adapted_for ?? null,
-    reviewed_knowledge_digest: doc.reviewed_knowledge_digest ?? null,
-  };
-}
-
-function readBizKnowledgeManifest(projectRoot, root, manifestPath) {
-  return parseBizKnowledgeManifest(projectRoot, root, manifestPath).entries
-    .filter(e => e.enabled)
-    .map(e => ({ file: e.file, summary: null, audience: null }));
+  });
+  return { entries, ...Object.fromEntries(ADAPTATION_FIELDS.map(k => [k, doc[k] ?? null])) };
 }
 
 /**
- * 激活清单的每一行：只认 2.0 业务知识清单 `devops/knowledge/manifest.yaml`（`entries: [{path, enabled}]`）。
- *
- * @returns {{file: string, summary: string|null, audience: 'global'|string[]|null}[]} 按清单顺序
+ * 项目知识目录里清单以外的原件，和版本库是否仍跟踪清单。
+ * 清单不在而两者有其一，就是采用过以后丢了，不是从未建立。以 `.` 开头的文件和目录不算原件。
  */
-function knowledgeRegistrations(projectRoot) {
-  const root = extensionRoot(projectRoot);
-  const bizManifest = path.join(root, ...BIZ_KNOWLEDGE_MANIFEST.split('/'));
-  if (fs.existsSync(bizManifest)) return readBizKnowledgeManifest(projectRoot, root, bizManifest);
-  const manifestPath = path.join(root, MANIFEST_NAME);
-  const raw = readTextOrNull(manifestPath);
-  if (raw === null) {
-    if (fs.existsSync(path.join(root, 'devops', 'manifest.yaml'))) return readBizKnowledgeManifest(projectRoot, root, bizManifest);
-    fail(`${relDisplay(projectRoot, manifestPath)}：读不到激活清单——业务知识只按 devops/knowledge/manifest.yaml 读取`);
-  }
-  let manifest;
-  try { manifest = parseYaml(raw, { filePath: manifestPath, projectRoot }); } catch (e) {
-    if (e?.category === 'environment') fail(e.message, 'environment');
-    fail(`${relDisplay(projectRoot, manifestPath)}：激活清单解析失败（${e.message}）——清单按 YAML 读，解析失败不当作空清单`, e?.category ?? 'syntax');
-  }
-  if (manifest?.kind === 'host' && fs.existsSync(path.join(root, 'devops', 'manifest.yaml'))) {
-    return readBizKnowledgeManifest(projectRoot, root, bizManifest);
-  }
-  fail(`${relDisplay(projectRoot, manifestPath)}：不支持当前根清单格式——业务知识唯一真源为 devops/knowledge/manifest.yaml，请先运行 story adapt 迁移`);
+export function projectKnowledgeRemains(projectRoot) {
+  const manifest = knowledgeManifestPath(projectRoot, 'project');
+  const dir = path.dirname(manifest);
+  const walk = (at, prefix) => (fs.existsSync(at) ? fs.readdirSync(at, { withFileTypes: true }) : [])
+    .filter(e => !e.name.startsWith('.'))
+    .flatMap(e => (e.isDirectory() ? walk(path.join(at, e.name), `${prefix}${e.name}/`) : [`${prefix}${e.name}`]));
+  const git = spawnSync('git', ['-C', projectRoot, 'ls-files', '--error-unmatch', '--', relDisplay(projectRoot, manifest)], { encoding: 'utf8' });
+  return { files: walk(dir, '').filter(p => p !== 'manifest.yaml'), tracked: git.status === 0 };
 }
 
 /** 发现与完整适配共读一个头部。正文约束只在适配自检解析。 */
 export function knowledgeSource(root, file, projectRoot = null) {
   const text = readTextOrNull(path.join(root, file));
-  if (text === null) fail(file + ' 文件读不到，请核清单路径与权限');
+  if (text === null) fail(file + ' 启用的文件不存在或读不到，请核清单路径与权限');
   const { frontmatter, body } = splitFrontmatter(text);
   let fm;
   try { fm = frontmatterOf(frontmatter, projectRoot); }
@@ -483,185 +436,33 @@ export function knowledgeSource(root, file, projectRoot = null) {
 }
 
 /**
- * 读激活清单并派生三类知识（`facts` / `constraints` / `patterns`），
- * 每份解析结果带 `form`、`units` 与 `appliesWhen`。
- *
- * @returns {{facts: object[], constraints: object[], patterns: object[],
- *            entries: object[], prefixes: string[], patternIds: string[]}}
- * @throws 清单缺失 / 文件读不到 / kind、form 或 applies_when 缺失 / 组合不合法 / 声明与正文不符 / 条目表零行 / 角色未声明
+ * 适配自查：把一处已启用原件按类型完整解析，返回可读项、清单与全部问题。
+ * 正文指向插件机制目录也算问题：知识只写业务实现需要的内容。
  */
-export function activeKnowledge(projectRoot) {
+export function activeKnowledge(projectRoot, source) {
+  const out = { facts: [], constraints: [], patterns: [], manifest: null, problems: [] };
+  const bad = out.problems, issues = [];
+  try { out.manifest = parseKnowledgeManifest(projectRoot, source, issues); } catch (error) {
+    if (!(error instanceof KnowledgeError)) throw error;
+    return { ...out, problems: [error.message] };
+  }
+  bad.push(...issues.map(i => i.message));
   const root = extensionRoot(projectRoot);
-  const out = { facts: [], constraints: [], patterns: [] };
-  const bad = [];
-  for (const relPosix of knowledgeFiles(projectRoot)) {
-    let source;
-    try { source = knowledgeSource(root, relPosix, projectRoot); }
-    catch (error) { bad.push(error.message); continue; }
-    const { fm, body, kind, form, appliesWhen } = source;
+  const mechanism = [`${relDisplay(projectRoot, root)}/devops/base/`, '<ext>/devops/base/'];
+  for (const { file } of out.manifest.entries.filter(e => e.enabled)) {
     try {
+      const { fm, body, kind, form, appliesWhen } = knowledgeSource(root, file, projectRoot);
+      const hit = mechanism.find(s => body.includes(s));
+      if (hit) bad.push(`${file} 指向插件机制目录 ${hit}——知识只写业务实现需要的内容`);
       if (kind === 'constraints') {
-        const c = parseConstraintFile(body, fm, relPosix, bad);
+        const c = parseConstraintFile(body, fm, file, bad);
         out.constraints.push({ ...c, kind, form, units: c.entries.map(e => e.id), appliesWhen });
-      } else if (kind === 'patterns') out.patterns.push({ ...parsePatternFile(body, fm, relPosix, bad), kind, form, appliesWhen });
-      else out.facts.push({ ...parseFactFile(body, fm, relPosix, form, bad), kind, form, appliesWhen });
-    } catch (e) {
-      if (!(e instanceof KnowledgeError)) throw e;
-      bad.push(e.message);
+      } else if (kind === 'patterns') out.patterns.push({ ...parsePatternFile(body, fm, file, bad), kind, form, appliesWhen });
+      else out.facts.push({ ...parseFactFile(body, fm, file, form, bad), kind, form, appliesWhen });
+    } catch (error) {
+      if (!(error instanceof KnowledgeError)) throw error;
+      bad.push(error.message);
     }
   }
-  if (bad.length) fail(`按 ${writingGuide(projectRoot)} 的四类成品修复。知识不合协议（${bad.length} 处，每条写明所在文件）：\n  · ${bad.join('\n  · ')}`);
-
-  // 不同文件可以有同编号的条目：判断与义务按「来源文件 + 单元」认，不按裸编号
-  const entries = out.constraints.flatMap(c => c.entries);
-
-  return {
-    ...out,
-    entries,
-    prefixes: [...new Set(entries.map(e => e.prefix))],
-    patternIds: out.patterns.map(p => p.id),
-  };
-}
-
-/**
- * 知识层结构自检：仅核可机械判定的边界，语义与上下文归属由知识作者与独立读者判断。
- *   1. 声明知识调用阶段的路由矩阵（表头含多个阶段列且表内映射在册知识标识/路径）；
- *   2. 项目事实（facts）不得引用在册规约编号；
- *   3. 知识不得引用本插件真实存在的机制路径或插件清单。
- *
- * @returns {string[]} 问题清单；空数组表示通过
- */
-export function selfCheck(projectRoot, knowledge) {
-  const problems = [];
-  const root = extensionRoot(projectRoot);
-  const extRel = relDisplay(projectRoot, root).replace(/^\/+|\/+$/g, '');
-  const readRel = rel => readTextOrNull(path.join(root, ...rel.split('/'))) ?? '';
-  const allFiles = [
-    ...knowledge.constraints, ...knowledge.facts, ...knowledge.patterns,
-  ].map(k => k.file);
-
-  // 1. 知识不维护调用阶段路由矩阵：仅当表格明确以多个阶段作独立列头，且行首主体格指向在册知识标识/路径并在阶段列给出路由加载标记时判定；
-  //    一般项目职责表或普通说明表格交由独立读者判断，不按阶段词数量加整行子串硬判。
-  const phaseWordRe = /^\s*(?:`?)(spec|plan|coding|review|testing)(?:`?)\s*$/i;
-  const routingCellRe = /^(?:必读|加载|调用|读取|适用|核对|查阅|必须|可选|选读|跳过|不读|否|无|✓|√|✔|×|✗|yes|no|y|n|true|false|-|—|N\/A)$/i;
-  const knowledgeIds = new Set([
-    ...knowledge.constraints.map(k => k.name),
-    ...knowledge.facts.map(k => k.name),
-    ...knowledge.patterns.map(k => k.name),
-    ...allFiles,
-    ...allFiles.map(f => path.posix.basename(f)),
-    ...allFiles.map(f => path.posix.basename(f, '.md')),
-  ].filter(Boolean).map(s => String(s).toLowerCase()));
-  const splitRowCells = row => row.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map(c => c.trim());
-  for (const file of allFiles) {
-    const fileLines = lines(readRel(file));
-    for (let i = 0; i < fileLines.length; i += 1) {
-      const line = fileLines[i].trim();
-      if (!line.startsWith('|')) continue;
-      const sepLine = (fileLines[i + 1] ?? '').trim();
-      if (!/^\|[\s|:-]+\|$/.test(sepLine)) continue;
-      const headers = splitRowCells(line);
-      const phaseColIndices = [];
-      const phaseColNames = [];
-      headers.forEach((cell, idx) => {
-        const m = phaseWordRe.exec(cell);
-        if (m) {
-          phaseColIndices.push(idx);
-          phaseColNames.push(m[1].toLowerCase());
-        }
-      });
-      if (phaseColIndices.length < 3) continue;
-      const nonPhaseIndices = headers.map((_, idx) => idx).filter(idx => !phaseColIndices.includes(idx));
-      if (!nonPhaseIndices.length) continue;
-      let isRoutingMatrix = false;
-      for (let j = i + 2; j < fileLines.length && fileLines[j].trim().startsWith('|'); j += 1) {
-        const cells = splitRowCells(fileLines[j]);
-        const subjectMatchesKnowledge = nonPhaseIndices.some(idx => {
-          const raw = (cells[idx] ?? '').replace(/[`*'"]/g, '').trim();
-          const linkTarget = /\[[^\]]*\]\(([^)]+)\)/.exec(cells[idx] ?? '')?.[1]?.trim() ?? '';
-          const candidates = [raw, linkTarget, path.posix.basename(raw), path.posix.basename(raw, '.md')].filter(Boolean);
-          return candidates.some(c => knowledgeIds.has(c.toLowerCase()));
-        });
-        if (!subjectMatchesKnowledge) continue;
-        const routingHits = phaseColIndices.filter(idx => routingCellRe.test((cells[idx] ?? '').replace(/[`*]/g, '').trim()));
-        if (routingHits.length >= 2) {
-          isRoutingMatrix = true;
-          break;
-        }
-      }
-      if (isRoutingMatrix) {
-        problems.push(`${file} 出现阶段消费路由矩阵（阶段列 ${phaseColNames.join('/')} 映射在册知识）：调用时机归各阶段规则，知识不维护阶段矩阵`);
-        break;
-      }
-    }
-  }
-
-  // 2. 项目知识不含在册规约编号：facts 只写有什么、在哪，时机与要求归规约
-  const entryIds = new Set(knowledge.entries.map(e => e.id));
-  const anyIdRe = /\b[A-Z][A-Z0-9]{1,7}-\d{2}\b/g;
-  for (const f of knowledge.facts) {
-    lines(readRel(f.file)).forEach((line, i) => {
-      for (const m of line.matchAll(anyIdRe)) {
-        if (entryIds.has(m[0])) {
-          problems.push(`${f.file}:${i + 1} 项目知识引用规约条目「${m[0]}」`
-            + '——时机与要求归规约，facts 只写有什么、在哪');
-        }
-      }
-    });
-  }
-
-  // 3. 知识不指向本插件真实机制坐标：仅按当前安装根实际存在的机制目录/文件与插件清单判定，避免误拦项目自身的 src/hooks/ 等路径
-  let mechTopDirs = new Set();
-  try {
-    const top = fs.readdirSync(root, { withFileTypes: true }).filter(d => d.isDirectory() && !d.name.startsWith('.')).map(d => d.name);
-    for (const n of top) {
-      if (!['knowledge', 'adapters', 'base', 'devops'].includes(n)) mechTopDirs.add(n);
-    }
-  } catch {}
-  const resolvesToPluginMechanism = (rawToken) => {
-    const clean = rawToken.replace(/^[`('"]+|[`)'",.;:，。；：]+$/g, '').replace(/\\/g, '/').replace(/^\.\//, '');
-    if (!clean || clean.includes('..') || /^[a-z][a-z0-9+.-]*:\/\//i.test(clean)) return false;
-    let relToExt = clean;
-    if (extRel && extRel !== '.' && relToExt.startsWith(`${extRel}/`)) {
-      relToExt = relToExt.slice(extRel.length + 1);
-    } else if (relToExt.startsWith('extensions/')) {
-      relToExt = relToExt.slice('extensions/'.length);
-    }
-    if (relToExt === 'package-manifest.yaml' || relToExt === 'devops/manifest.yaml' || relToExt === 'manifest.yaml') {
-      // 仅当引用裸插件清单或插件根清单，而非项目子目录（如 src/manifest.yaml）
-      return clean === relToExt || (extRel && clean.startsWith(`${extRel}/`));
-    }
-    if (relToExt.startsWith('devops/knowledge/') || relToExt.startsWith('knowledge/')
-      || relToExt.startsWith('devops/adapters/') || relToExt.startsWith('adapters/')) {
-      return false;
-    }
-    // 明确指向 base/ 或 devops/base/ 或扩展根下实际存在的机制目录（如 hooks/spec/rules.md）
-    const candidateRoots = [
-      path.join(root, ...relToExt.split('/')),
-      ...(relToExt.startsWith('base/') ? [path.join(root, 'devops', ...relToExt.split('/'))] : []),
-    ];
-    for (const cand of candidateRoots) {
-      if (fs.existsSync(cand)) {
-        const firstSeg = relToExt.split('/')[0];
-        if (firstSeg === 'base' || (firstSeg === 'devops' && relToExt.startsWith('devops/base/')) || mechTopDirs.has(firstSeg)) {
-          return true;
-        }
-      }
-    }
-    return false;
-  };
-  const tokenRe = /[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)+\/?|\b(?:package-)?manifest\.yaml\b/g;
-  for (const file of allFiles) {
-    lines(readRel(file)).forEach((line, i) => {
-      for (const m of line.matchAll(tokenRe)) {
-        if (resolvesToPluginMechanism(m[0])) {
-          problems.push(`${file}:${i + 1} 知识指向机制「${m[0]}」`
-            + '——维护与机制坐标不进业务知识，知识只写给模型实现需求用的内容');
-        }
-      }
-    });
-  }
-
-  if (problems.length) problems.push('按 '+writingGuide(projectRoot)+' 核对知识职责和来源');
-  return problems;
+  return out;
 }

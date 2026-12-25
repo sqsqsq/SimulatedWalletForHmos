@@ -9,4 +9,4 @@ applies_when: 夹具知识 sample-profile
 
 ## 1. 上报 — `confirmed: 已确认`
 
-上报封装在公共能力层；关键步骤的记录时机按 SMP-01 执行，判定细则见 hooks/spec/rules.md。
+上报封装 `SampleReporter` 在公共能力层，静态 `report`；判定细则见 `<ext>/devops/base/hooks/spec/author.md`。
